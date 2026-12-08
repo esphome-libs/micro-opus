@@ -6,9 +6,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # `labeled` lets the `ci-run-qemu` label start a run. Every job except changes/cross-qemu is
-    # gated on `github.event.action != 'labeled'`, so labeling re-runs only QEMU, not the whole suite.
-    types: [opened, synchronize, reopened, labeled]
+    # No `labeled`: a label-only run would post a "CI success" that skipped the suite and could mask
+    # a failed one. Adding the `ci-run-qemu` label runs QEMU from qemu-label.yml instead.
+    types: [opened, synchronize, reopened]
   # Manual "Run workflow" from the Actions tab. The changes job's fail-safe (unreachable base) runs
   # the full suite including QEMU on a dispatch, which is what you want from a manual trigger.
   workflow_dispatch:
@@ -20,17 +20,12 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Don't cancel an in-progress run when a label is added. The `labeled` trigger fires for every
-  # label (it exists so `ci-run-qemu` can force a QEMU run), and a labeled event shares this group,
-  # so cancelling here would kill a running suite just because the PR was labeled. New commits
-  # (push/synchronize) still supersede a run.
-  cancel-in-progress: ${{ github.event.action != 'labeled' }}
+  # New commits (push/synchronize) supersede an in-progress run.
+  cancel-in-progress: true
 
 jobs:
   pre-commit:
     name: Pre-commit checks
-    # Skip on label-only events so labeling runs only the QEMU job (see pull_request types).
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -44,7 +39,6 @@ jobs:
 
   lint:
     name: Static analysis
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -67,7 +61,6 @@ jobs:
 
   include-check:
     name: Include check
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -90,7 +83,6 @@ jobs:
 
   cppcheck:
     name: Cppcheck
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -131,7 +123,6 @@ jobs:
 
   build:
     name: Build
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # libopus is ~260 .c files rebuilt from scratch in every host job; ccache reuses objects across
@@ -179,7 +170,6 @@ jobs:
 
   test:
     name: Unit tests (${{ matrix.alloc_mode }})
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -233,7 +223,6 @@ jobs:
 
   conformance:
     name: opus_compare conformance
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -327,94 +316,25 @@ jobs:
           changed="$(git diff --name-only "${BASE_SHA}...HEAD")"
           echo "Changed files:"
           echo "${changed}"
-          if echo "${changed}" | grep -qE '^(lib/opus$|patches/|cmake/staging\.cmake$|tests/qemu/|\.github/workflows/ci\.yml$)'; then
+          if echo "${changed}" | grep -qE '^(lib/opus$|patches/|cmake/staging\.cmake$|tests/qemu/|\.github/workflows/(ci|qemu-conformance)\.yml$)'; then
             echo "target=true" >> "$GITHUB_OUTPUT"
           else
             echo "target=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # The job itself lives in qemu-conformance.yml, shared with qemu-label.yml (the one-off run the
+  # `ci-run-qemu` label starts). Here it runs when the on-target build changed, or on every push while
+  # the PR carries that label, and its result counts toward "CI success".
   cross-qemu:
-    name: Cross (Xtensa QEMU conformance, ${{ matrix.variant }})
+    name: Cross
     needs: changes
-    # Skip on wrapper-only changes. Add the `ci-run-qemu` label to force a run. On a `labeled` event
-    # only that label triggers QEMU, so adding an unrelated label doesn't kick off a redundant run.
     if: >
-      (github.event.action != 'labeled' && needs.changes.outputs.target == 'true') ||
+      needs.changes.outputs.target == 'true' ||
       contains(github.event.pull_request.labels.*.name, 'ci-run-qemu')
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    # esp-idf version matches the PlatformIO framework (esp-idf v5.4.x) so the
-    # xtensa-gcc codegen is the same as the local run. Xtensa emulation is
-    # native-speed on the amd64 runner.
-    container: espressif/idf:v5.4.1
-    # Float is the ESP32-S3 default; fixed layers sdkconfig.fixed.defaults to
-    # exercise the fixed-point decode path and fixed_lx7.h. Separate runners so
-    # the two QEMU runs go in parallel.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: float
-            sdkconfig_defaults: sdkconfig.defaults
-          - variant: fixed
-            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.fixed.defaults
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: false
-
-      - name: Initialize component submodules
-        run: |
-          git config --global --add safe.directory '*'
-          git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
-
-      # Same static-vector cache as the host conformance job. The vectors must be
-      # present before the firmware is built: embed_vectors.py bakes them into the
-      # app image at configure time.
-      - name: Cache test vectors
-        id: cache-vectors
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tests/vectors
-          key: opus-testvectors-${{ hashFiles('tests/fetch_vectors.sh') }}
-
-      - name: Download test vectors
-        if: steps.cache-vectors.outputs.cache-hit != 'true'
-        run: tests/fetch_vectors.sh
-
-      - name: Install QEMU (xtensa)
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
-
-      - name: Build conformance firmware (idf.py, esp32s3)
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          idf.py -C tests/qemu \
-            -DSDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" \
-            set-target esp32s3 build
-
-      - name: Decode vectors under QEMU and compare on host
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          QEMU_XTENSA="$(command -v qemu-system-xtensa)"
-          [ -n "$QEMU_XTENSA" ] || { echo "qemu-system-xtensa not found on PATH after install"; exit 1; }
-          export QEMU_XTENSA
-          cc -O2 -o /tmp/opus_compare lib/opus/src/opus_compare.c -lm
-          tests/qemu/run-image.sh \
-            tests/qemu/build/bootloader/bootloader.bin \
-            tests/qemu/build/partition_table/partition-table.bin \
-            tests/qemu/build/qemu_opus_test.bin \
-            /tmp/qemu.log \
-            --timeout 900
-          tests/qemu/compare.sh /tmp/qemu.log /tmp/opus_compare tests/vectors /tmp
+    uses: ./.github/workflows/qemu-conformance.yml
 
   platformio:
     name: PlatformIO Build
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -450,7 +370,9 @@ jobs:
 
   # Single aggregating status for branch protection: require only "CI success" instead of every job.
   # always() so it reports even when a job fails or the conditional cross-qemu job is skipped; skipped
-  # dependencies are treated as passing (only failure/cancelled blocks).
+  # dependencies are treated as passing (only failure/cancelled blocks). Every run of this workflow
+  # runs the full suite (there is no label-only trigger; see qemu-label.yml), so a newer "CI success"
+  # on a commit can't come from a run that skipped the jobs an older one failed.
   ci-success:
     name: CI success
     if: always()

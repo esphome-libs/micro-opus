@@ -56,8 +56,10 @@ tests/qemu/run-qemu.sh --env esp32s3_fixed # fixed-point build
 tests/qemu/run-qemu.sh --no-build --timeout 900
 ```
 
-CI runs the same firmware via `idf.py` in the `espressif/idf` container; see the
-`cross-qemu` job in `.github/workflows/ci.yml`.
+CI runs the same firmware via `idf.py` in the `espressif/idf` container; see
+`.github/workflows/qemu-conformance.yml`. `ci.yml` calls it when the on-target build
+changes, and adding the `ci-run-qemu` label to a PR runs it once on demand
+(`qemu-label.yml`) and on every later push while the label stays.
 
 ## Files
 

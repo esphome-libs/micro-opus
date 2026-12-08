@@ -1,0 +1,87 @@
+---
+# Reusable Xtensa QEMU conformance run: decode the RFC vectors on an emulated ESP32-S3 and compare
+# the output on the host. Called from two places so the job is defined once:
+#   - ci.yml (cross-qemu): gated by its `changes` job or the `ci-run-qemu` label, and counted by
+#     the "CI success" aggregate.
+#   - qemu-label.yml: the one-off run started by adding the `ci-run-qemu` label.
+name: QEMU conformance
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-qemu:
+    name: Xtensa QEMU conformance (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # esp-idf version matches the PlatformIO framework (esp-idf v5.4.x) so the
+    # xtensa-gcc codegen is the same as the local run. Xtensa emulation is
+    # native-speed on the amd64 runner.
+    container: espressif/idf:v5.4.1
+    # Float is the ESP32-S3 default; fixed layers sdkconfig.fixed.defaults to
+    # exercise the fixed-point decode path and fixed_lx7.h. Separate runners so
+    # the two QEMU runs go in parallel.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: float
+            sdkconfig_defaults: sdkconfig.defaults
+          - variant: fixed
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.fixed.defaults
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Initialize component submodules
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
+
+      # Same static-vector cache as the host conformance job. The vectors must be
+      # present before the firmware is built: embed_vectors.py bakes them into the
+      # app image at configure time.
+      - name: Cache test vectors
+        id: cache-vectors
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/vectors
+          key: opus-testvectors-${{ hashFiles('tests/fetch_vectors.sh') }}
+
+      - name: Download test vectors
+        if: steps.cache-vectors.outputs.cache-hit != 'true'
+        run: tests/fetch_vectors.sh
+
+      - name: Install QEMU (xtensa)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+
+      - name: Build conformance firmware (idf.py, esp32s3)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -C tests/qemu \
+            -DSDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" \
+            set-target esp32s3 build
+
+      - name: Decode vectors under QEMU and compare on host
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          QEMU_XTENSA="$(command -v qemu-system-xtensa)"
+          [ -n "$QEMU_XTENSA" ] || { echo "qemu-system-xtensa not found on PATH after install"; exit 1; }
+          export QEMU_XTENSA
+          cc -O2 -o /tmp/opus_compare lib/opus/src/opus_compare.c -lm
+          tests/qemu/run-image.sh \
+            tests/qemu/build/bootloader/bootloader.bin \
+            tests/qemu/build/partition_table/partition-table.bin \
+            tests/qemu/build/qemu_opus_test.bin \
+            /tmp/qemu.log \
+            --timeout 900
+          tests/qemu/compare.sh /tmp/qemu.log /tmp/opus_compare tests/vectors /tmp
