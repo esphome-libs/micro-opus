@@ -34,8 +34,12 @@
 #include "freertos/task.h"
 #include "micro_opus/ogg_opus_decoder.h"
 #include "opus.h"
+// script/cppcheck.sh passes -D__CPPCHECK__ so cppcheck skips the ~3 MB of embedded audio arrays,
+// which took most of every run to tokenize; the analysis needs only their names.
+#ifndef __CPPCHECK__
 #include "test_audio_music.h"
 #include "test_audio_speech.h"
+#endif
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>

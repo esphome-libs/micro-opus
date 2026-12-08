@@ -33,47 +33,26 @@ Benchmarks Opus encoding performance across a matrix of settings using two 30-se
 
 ### Prerequisites
 
-- **PlatformIO** (recommended) OR ESP-IDF v5.0 or later
+- ESP-IDF (CI builds with v5.5)
 - ESP32-S3 development board with PSRAM
 
-### Option 1: PlatformIO (Recommended)
+### Build and Flash
 
-PlatformIO provides a simplified build process with automatic dependency management.
-
-```bash
-cd examples/encode_benchmark
-
-# Build the project
-pio run
-
-# Upload and monitor
-pio run -t upload -t monitor
-```
-
-The PlatformIO configuration uses the parent microOpus repository as a component, so no additional setup is required.
-
-### Option 2: Native ESP-IDF
+The project takes the library from this repository through `EXTRA_COMPONENT_DIRS` in `CMakeLists.txt`. ESP-IDF names a component after its directory, so the repository checkout must be named micro-opus, the default git clone name. From this directory:
 
 ```bash
-cd examples/encode_benchmark
-idf.py set-target esp32s3
-idf.py build
-idf.py flash monitor
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig set-target esp32s3 build
+idf.py -B build/esp32s3 -p /dev/ttyUSB0 flash monitor
 ```
+
+The build keeps its `sdkconfig` in its build directory; after the first build, `-B` alone finds it.
 
 ### Configuration Options
 
-#### PlatformIO
-
-The default configuration is optimized for maximum performance. To customize:
-
-1. Edit `sdkconfig.defaults` to change Opus-specific settings
-2. Use `pio run -t menuconfig` for full ESP-IDF configuration
-
-#### Native ESP-IDF
+The default configuration is optimized for maximum performance. To customize, edit `sdkconfig.defaults`, then delete `build/esp32s3/sdkconfig` so the next build picks up the change. For the full ESP-IDF configuration:
 
 ```bash
-idf.py menuconfig
+idf.py -B build/esp32s3 menuconfig
 ```
 
 Navigate to **Component config → Opus Audio Codec** to adjust:

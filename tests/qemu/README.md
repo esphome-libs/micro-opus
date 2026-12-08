@@ -16,8 +16,8 @@ cannot:
 There are two build variants, since the ESP32-S3 selects float or fixed at
 compile time and the two paths use different assembly:
 
-- **`esp32s3`** (float): the S3 default (`CONFIG_OPUS_FLOATING_POINT=y`).
-- **`esp32s3_fixed`** (fixed-point): layers `sdkconfig.fixed.defaults` to set
+- **`float`**: the S3 default (`CONFIG_OPUS_FLOATING_POINT=y`).
+- **`fixed`** (fixed-point): layers `sdkconfig.fixed.defaults` to set
   `CONFIG_OPUS_FLOATING_POINT=n`. Same target and image, so `run-image.sh` and
   `compare.sh` are unchanged.
 
@@ -43,8 +43,13 @@ build has no PSRAM. So the device decodes and the host compares.
 
 ## Running locally
 
-Needs PlatformIO, Espressif's `qemu-system-xtensa`, and a C compiler. Install
-QEMU from <https://github.com/espressif/qemu/releases> (xtensa-softmmu) into
+Needs ESP-IDF (CI builds with v5.5; `idf.py` on `PATH` via
+`. "$IDF_PATH/export.sh"`), Espressif's `qemu-system-xtensa`, and a C compiler.
+ESP-IDF names a component after its directory, so the checkout must be named
+`micro-opus`, the default git clone name. Install QEMU with
+`python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa` (as CI does), then
+source `export.sh` again so it is on `PATH`; or install it from
+<https://github.com/espressif/qemu/releases> (xtensa-softmmu) into
 `~/.espressif/tools/qemu-xtensa/`, or point `QEMU_XTENSA` at the binary. The
 build must support `-machine esp32s3` (the Espressif fork, not vanilla Homebrew
 QEMU). It runs natively on macOS, Apple Silicon and Intel; no Docker.
@@ -52,11 +57,14 @@ QEMU). It runs natively on macOS, Apple Silicon and Intel; no Docker.
 ```bash
 tests/fetch_vectors.sh                     # once: vectors must exist before the build
 tests/qemu/run-qemu.sh                     # float build, run under QEMU, compare
-tests/qemu/run-qemu.sh --env esp32s3_fixed # fixed-point build
+tests/qemu/run-qemu.sh --variant fixed     # fixed-point build
 tests/qemu/run-qemu.sh --no-build --timeout 900
 ```
 
-CI runs the same firmware via `idf.py` in the `espressif/idf` container; see the
+Each variant builds in `build/<variant>/` with its own `sdkconfig`, and later runs
+build incrementally; delete the directory to pick up a change to the
+`sdkconfig.defaults` files. CI builds with the same `idf.py` command in the
+`espressif/idf` container, then runs this script with `--no-build`; see the
 `cross-qemu` job in `.github/workflows/ci.yml`.
 
 ## Files
@@ -71,7 +79,7 @@ CI runs the same firmware via `idf.py` in the `espressif/idf` container; see the
 | `sdkconfig.fixed.defaults` | Fragment layered for the fixed-point variant (`CONFIG_OPUS_FLOATING_POINT=n`) |
 | `run-image.sh` | Assemble the flash image, run QEMU, capture UART0 to the log and UART1 to `<log>.pcm` |
 | `compare.sh` | Carve `<log>.pcm` by the `@@END` byte counts and run `opus_compare` against the references |
-| `run-qemu.sh` | Local driver: PlatformIO build, then `run-image.sh`, then `compare.sh` |
+| `run-qemu.sh` | Local driver: `idf.py` build, then `run-image.sh`, then `compare.sh` |
 
 ## Transfer channel
 
