@@ -231,6 +231,56 @@ jobs:
       - name: Run unit tests
         run: ctest --test-dir build -L unit --output-on-failure
 
+  partial-output:
+    name: Partial output (${{ matrix.name }})
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: whole and 37-byte input
+            chunk_sizes: '4096,37'
+            output_frames: '1,7,100,959,960,961,2879,2881'
+          - name: 1-byte input
+            chunk_sizes: '1'
+            output_frames: '1,961'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Initialize library submodules
+        run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
+
+      - name: Install ccache
+        run: sudo apt-get update && sudo apt-get install -y ccache
+
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-partial-${{ github.sha }}
+          restore-keys: ccache-partial-
+
+      - name: Build opus_to_wav with sanitizers
+        run: >
+          cmake -B build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          host_examples/opus_to_wav
+          && cmake --build build
+
+      - name: Compare small-buffer decodes with whole-buffer decodes
+        env:
+          CHUNK_SIZES: ${{ matrix.chunk_sizes }}
+          OUTPUT_FRAMES: ${{ matrix.output_frames }}
+        run: |
+          python3 host_examples/opus_to_wav/test_partial_output.py --decoder build/opus_to_wav \
+            --chunk-sizes "$CHUNK_SIZES" --output-frames "$OUTPUT_FRAMES"
+
   conformance:
     name: opus_compare conformance
     runs-on: ubuntu-26.04
@@ -432,6 +482,7 @@ jobs:
       - cppcheck
       - build
       - test
+      - partial-output
       - conformance
       - changes
       - cross-qemu

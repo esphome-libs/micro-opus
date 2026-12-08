@@ -6,13 +6,17 @@
 # Exits 77 (CTest "skip") when no vectors are present, so the test is a no-op until you run
 # tests/fetch_vectors.sh.
 #
-# Usage: run_vectors.sh <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate]
-#   tmpdir defaults to the current directory (scratch .sw files land in $PWD if omitted).
-#   rate   defaults to 48000 (all RFC 8251 vectors are 48 kHz).
+# Usage: run_vectors.sh <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate] [out_bytes]
+#   tmpdir    defaults to the current directory (scratch .sw files land in $PWD if omitted).
+#   rate      defaults to 48000 (all RFC 8251 vectors are 48 kHz).
+#   out_bytes gives decode_vectors an output buffer of that many bytes instead of one sized for
+#             the worst-case packet, so every vector is decoded through the partial-output path.
+#             The PCM must still match the reference, so the same comparison applies.
 set -uo pipefail
 
 if [ "$#" -lt 3 ]; then
-    echo "Usage: $(basename "$0") <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate]" >&2
+    echo "Usage: $(basename "$0") <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate]" \
+         "[out_bytes]" >&2
     exit 2
 fi
 
@@ -21,7 +25,16 @@ COMPARE="$2"
 VEC="$3"
 TMP="${4:-.}"
 RATE="${5:-48000}"
+OUT_BYTES="${6:-}"
 mkdir -p "$TMP"
+
+DECODE_OPTS=()
+SUFFIX=""
+if [ -n "$OUT_BYTES" ]; then
+    DECODE_OPTS=(--output-bytes "$OUT_BYTES")
+    SUFFIX=".partial"
+    echo "Partial output: decoding with a ${OUT_BYTES}-byte output buffer"
+fi
 
 shopt -s nullglob
 bits=("$VEC"/testvector*.bit)
@@ -42,9 +55,9 @@ for ch in 1 2; do
         base="$(basename "$bit" .bit)"
         ref="$VEC/$base.dec"
         ref_mono="$VEC/${base}m.dec"
-        out="$TMP/$base.${ch}ch.sw"
+        out="$TMP/$base.${ch}ch${SUFFIX}.sw"
 
-        if ! "$DECODE" "$ch" "$bit" "$out"; then
+        if ! "$DECODE" "$ch" "$bit" "$out" "${DECODE_OPTS[@]+"${DECODE_OPTS[@]}"}"; then
             echo "FAIL: decode $base (ch=$ch)"
             fail=1
             continue

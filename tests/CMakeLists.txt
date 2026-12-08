@@ -109,6 +109,7 @@ micro_opus_add_unit_test(test_opus_header)       # RFC 7845 OpusHead/OpusTags pa
 micro_opus_add_unit_test(test_raw_packet)        # OpusPacketDecoder round-trip + error paths
 micro_opus_add_unit_test(test_silent_channels)   # OggOpusDecoder channel mapping family 1 (255)
 micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunked buffering
+micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 
 # ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
@@ -136,6 +137,16 @@ if(NOT WIN32)
                 $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>
                 ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(conformance_vectors PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
+
+    # The same vectors again through the partial-output path: a 100-byte output buffer forces
+    # every packet out over many decode() calls, so the frame splitting, the holding buffer and
+    # the packet copy all have to reproduce the reference PCM exactly.
+    add_test(NAME conformance_vectors_partial
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/conformance/run_vectors.sh
+                $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>
+                ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR} 48000 100)
+    set_tests_properties(conformance_vectors_partial
+        PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 endif()
 
 # ==============================================================================

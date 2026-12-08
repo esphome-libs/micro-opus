@@ -21,13 +21,18 @@
 //   [4 bytes big-endian payload length][4 bytes big-endian encoder final range][payload bytes]
 // Vectors are decoded at 48 kHz to match the reference .dec files.
 //
-// Usage: decode_vectors <channels:1|2> <input.bit> <output.sw>
+// Usage: decode_vectors <channels:1|2> <input.bit> <output.sw> [--output-bytes <n>]
+//
+// --output-bytes gives decode() an output buffer of n bytes instead of one sized for the worst-case
+// packet, which exercises the partial-output path: each packet is then written out across several
+// calls. The PCM must come out identical either way, so the same opus_compare check applies.
 
 #include "micro_opus/opus_packet_decoder.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -42,8 +47,10 @@ uint32_t read_be32(const uint8_t* p) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::fprintf(stderr, "Usage: %s <channels:1|2> <input.bit> <output.sw>\n", argv[0]);
+    if (argc != 4 && argc != 6) {
+        std::fprintf(stderr,
+                     "Usage: %s <channels:1|2> <input.bit> <output.sw> [--output-bytes <n>]\n",
+                     argv[0]);
         return 2;
     }
 
@@ -51,6 +58,21 @@ int main(int argc, char** argv) {
     if (channels != 1 && channels != 2) {
         std::fprintf(stderr, "channels must be 1 or 2\n");
         return 2;
+    }
+
+    size_t output_bytes = 0;  // 0 = size for the worst-case packet
+    if (argc == 6) {
+        if (std::strcmp(argv[4], "--output-bytes") != 0) {
+            std::fprintf(stderr, "Unknown option '%s'\n", argv[4]);
+            return 2;
+        }
+        const long requested = std::strtol(argv[5], nullptr, 10);
+        if (requested < channels * 2) {
+            std::fprintf(stderr, "--output-bytes must be at least one frame (%d bytes)\n",
+                         channels * 2);
+            return 2;
+        }
+        output_bytes = static_cast<size_t>(requested);
     }
 
     FILE* fin = std::fopen(argv[2], "rb");
@@ -66,7 +88,8 @@ int main(int argc, char** argv) {
     }
 
     micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, static_cast<uint8_t>(channels));
-    std::vector<uint8_t> out(decoder.get_pcm_format().max_output_bytes());
+    std::vector<uint8_t> out((output_bytes > 0) ? output_bytes
+                                                : decoder.get_pcm_format().max_output_bytes());
     std::vector<uint8_t> packet;
 
     int rc = 0;
@@ -107,18 +130,37 @@ int main(int argc, char** argv) {
             break;
         }
 
-        size_t bytes_written = 0;
-        const auto result =
-            decoder.decode(packet.data(), packet.size(), out.data(), out.size(), bytes_written);
-        if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
-            std::fprintf(stderr, "Decode failed on packet %zu: %d\n", packets, result);
-            rc = 1;
-            break;
+        // The packet goes out over as many calls as the output buffer needs. With the default
+        // buffer that is always exactly one call; with --output-bytes it may be many, and the
+        // calls after the first ignore their input.
+        bool first_call = true;
+        for (;;) {
+            size_t bytes_written = 0;
+            const auto result =
+                decoder.decode(first_call ? packet.data() : nullptr, first_call ? packet.size() : 0,
+                               out.data(), out.size(), bytes_written);
+            first_call = false;
+            if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                std::fprintf(stderr, "Decode failed on packet %zu: %d\n", packets, result);
+                rc = 1;
+                break;
+            }
+            if (bytes_written > 0 &&
+                std::fwrite(out.data(), 1, bytes_written, fout) != bytes_written) {
+                std::fprintf(stderr, "Write error\n");
+                rc = 1;
+                break;
+            }
+            if (decoder.get_pending_bytes() == 0) {
+                break;
+            }
+            if (bytes_written == 0) {
+                std::fprintf(stderr, "Stalled on packet %zu with output still pending\n", packets);
+                rc = 1;
+                break;
+            }
         }
-
-        if (bytes_written > 0 && std::fwrite(out.data(), 1, bytes_written, fout) != bytes_written) {
-            std::fprintf(stderr, "Write error\n");
-            rc = 1;
+        if (rc != 0) {
             break;
         }
         ++packets;

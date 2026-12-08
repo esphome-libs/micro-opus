@@ -20,7 +20,16 @@ cmake --build .
 ## Usage
 
 ```bash
-./opus_to_wav <input.opus> <output.wav>
+./opus_to_wav <input.opus> <output.wav> [--output-frames <n>] [--chunk-size <bytes>]
+```
+
+`--output-frames <n>` gives `decode()` an output buffer of `n` frames (1 to 65536) instead of one
+sized for a whole packet, and `--chunk-size <bytes>` sets how much input each round feeds.
+`test_partial_output.py` decodes every `.opus` file here with a range of both and checks that the
+WAV files match the whole-buffer decode byte for byte:
+
+```bash
+python3 test_partial_output.py --decoder build/opus_to_wav
 ```
 
 Output shows stream info and conversion progress:

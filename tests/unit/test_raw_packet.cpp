@@ -112,25 +112,43 @@ int main() {
         check(bytes_written == FRAME_BYTES, "decode bytes_written == one 20 ms stereo frame");
     }
 
-    // --- Recoverable OUTPUT_BUFFER_TOO_SMALL: tiny buffer, then grow and retry ---
+    // --- Recoverable OUTPUT_BUFFER_TOO_SMALL: below one frame, then grow and retry ---
     {
-        size_t bytes_written = 12345;
-        std::vector<int16_t> tiny(8);  // 16 bytes: far too small for one frame
-        auto result = decoder.decode(packets[0].data(), packets[0].size(),
-                                     reinterpret_cast<uint8_t*>(tiny.data()),
-                                     tiny.size() * sizeof(int16_t), bytes_written);
-        check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL,
-              "small buffer => OUTPUT_BUFFER_TOO_SMALL");
-        check(bytes_written == 0, "failed decode clears bytes_written");
-        size_t needed = decoder.get_required_output_bytes();
-        check(needed == FRAME_BYTES, "get_required_output_bytes reports exact size");
+        const size_t one_frame = decoder.get_pcm_format().min_output_bytes();
+        check(one_frame == 2 * sizeof(int16_t), "min_output_bytes is one stereo frame");
 
-        std::vector<int16_t> grown(needed / sizeof(int16_t));
-        result = decoder.decode(packets[0].data(), packets[0].size(),
-                                reinterpret_cast<uint8_t*>(grown.data()),
-                                grown.size() * sizeof(int16_t), bytes_written);
-        check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "retry after grow succeeds");
-        check(bytes_written == FRAME_BYTES, "retry produces full frame");
+        size_t bytes_written = 12345;
+        std::vector<uint8_t> sub_frame(one_frame - 1);  // 3 bytes: less than one stereo frame
+        auto result = decoder.decode(packets[0].data(), packets[0].size(), sub_frame.data(),
+                                     sub_frame.size(), bytes_written);
+        check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL,
+              "buffer below one frame => OUTPUT_BUFFER_TOO_SMALL");
+        check(bytes_written == 0, "failed decode clears bytes_written");
+        check(decoder.get_pending_bytes() == 0, "rejected call decodes nothing");
+
+        // The same packet retried with a one-frame buffer: the call fills it and holds the rest.
+        std::vector<uint8_t> grown(one_frame);
+        result = decoder.decode(packets[0].data(), packets[0].size(), grown.data(), grown.size(),
+                                bytes_written);
+        check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "retry with one frame succeeds");
+        check(bytes_written == one_frame, "retry fills exactly one frame");
+        check(decoder.get_required_output_bytes() == FRAME_BYTES,
+              "get_required_output_bytes reports the whole packet");
+        check(decoder.get_pending_bytes() == FRAME_BYTES - one_frame,
+              "the rest of the packet is pending");
+
+        // Drain it, one frame per call, ignoring input as documented.
+        size_t drained = bytes_written;
+        while (decoder.get_pending_bytes() > 0) {
+            result = decoder.decode(nullptr, 0, grown.data(), grown.size(), bytes_written);
+            check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "pending call succeeds");
+            if (bytes_written == 0) {
+                check(false, "pending call makes progress");
+                break;
+            }
+            drained += bytes_written;
+        }
+        check(drained == FRAME_BYTES, "draining yields the whole packet");
     }
 
     // --- Packet-loss concealment ---

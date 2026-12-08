@@ -367,34 +367,28 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
         return OGG_OPUS_INPUT_INVALID;
     }
 
+    const size_t frame_bytes = output_channels_ * sizeof(int16_t);
+
     // Calculate required buffer size for this packet
     int nb_samples = opus_packet_get_nb_samples(packet_data, static_cast<opus_int32>(packet_len),
                                                 static_cast<opus_int32>(sample_rate_));
-
     if (nb_samples > 0) {
-        size_t required_samples = static_cast<size_t>(nb_samples);
-        last_required_buffer_bytes_ = required_samples * output_channels_ * sizeof(int16_t);
-
-        // Check if output buffer is large enough
-        if (output_size < last_required_buffer_bytes_) {
-            return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
-        }
+        last_required_buffer_bytes_ = static_cast<size_t>(nb_samples) * frame_bytes;
     }
 
-    // Decode the packet into the caller's buffer. Mono/stereo go through the raw-packet decoder;
-    // multistream (channel mapping family 1) uses libopus's multistream API directly. The
-    // buffer-size check above means the raw-packet decoder never reports OUTPUT_BUFFER_TOO_SMALL.
-    size_t decoded_samples_size = 0;
-    if (packet_decoder_) {
-        size_t bytes_written = 0;
-        OpusPacketResult packet_result =
-            packet_decoder_->decode(packet_data, packet_len, output, output_size, bytes_written);
-        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            return map_packet_decoder_result(packet_result);
+    // Multistream (channel mapping family 1) keeps the whole-packet contract: libopus'
+    // multistream API frames each stream's packet self-delimited inside the Ogg packet, which
+    // cannot be split on frame boundaries through the public API, so the caller's buffer must
+    // take the whole packet and nothing is ever left pending.
+    if (packet_decoder_ == nullptr) {
+        if (opus_ms_decoder_ == nullptr) {
+            // Unreachable in STATE_DECODING: create_opus_decoder() always sets one backend.
+            return OGG_OPUS_NOT_INITIALIZED;
         }
-        decoded_samples_size = bytes_written / (output_channels_ * sizeof(int16_t));
-    } else if (opus_ms_decoder_) {
-        size_t max_samples = output_size / (output_channels_ * sizeof(int16_t));
+        if (nb_samples > 0 && output_size < last_required_buffer_bytes_) {
+            return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
+        }
+        size_t max_samples = output_size / frame_bytes;
         int max_frame_size = static_cast<int>(std::min(max_samples, static_cast<size_t>(INT_MAX)));
         int decoded_samples_int = opus_multistream_decode(
             opus_ms_decoder_, packet_data, static_cast<opus_int32>(packet_len),
@@ -402,25 +396,55 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
         if (decoded_samples_int < 0) {
             return OGG_OPUS_DECODE_ERROR;
         }
-        decoded_samples_size = static_cast<size_t>(decoded_samples_int);
-    } else {
-        // Unreachable in STATE_DECODING: create_opus_decoder() always sets one backend.
-        return OGG_OPUS_NOT_INITIALIZED;
+        size_t decoded = static_cast<size_t>(decoded_samples_int);
+
+        OggOpusResult window_result =
+            open_packet_window(decoded, granule_pos, is_eos, is_last_on_page);
+        if (window_result != OGG_OPUS_OK) {
+            return window_result;
+        }
+        // The whole packet is already in the caller's buffer, so apply the window in place.
+        if (window_lo_ > 0 && window_hi_ > window_lo_) {
+            memmove(output, output + window_lo_ * frame_bytes,
+                    (window_hi_ - window_lo_) * frame_bytes);
+        }
+        samples_decoded = (window_hi_ > window_lo_) ? (window_hi_ - window_lo_) : 0;
+        window_lo_ = window_hi_ = window_pos_ = 0;
+        return OGG_OPUS_OK;
     }
 
+    // Mono/stereo: the raw-packet decoder hands the packet back one Opus frame at a time, so the
+    // caller's buffer only has to hold a frame. Per-packet bookkeeping happens once, here.
+    if (nb_samples <= 0) {
+        // Malformed packet; the decoder below would reject it too, so stop now.
+        return OGG_OPUS_DECODE_ERROR;
+    }
+    OggOpusResult window_result =
+        open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
+    if (window_result != OGG_OPUS_OK) {
+        return window_result;
+    }
+    window_pos_ = 0;
+    packet_in_flight_ = true;
+    return emit_audio(packet_data, packet_len, output, output_size, samples_decoded);
+}
+
+OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t granule_pos,
+                                                 bool is_eos, bool is_last_on_page) {
     update_page_tracking(is_last_on_page);
 
     OggOpusResult granule_result =
-        validate_granule_position(granule_pos, decoded_samples_size, is_eos, is_last_on_page);
+        validate_granule_position(granule_pos, packet_samples, is_eos, is_last_on_page);
     if (granule_result != OGG_OPUS_OK) {
         return granule_result;
     }
 
     // Track cumulative samples on current page (at output sample rate, before any trimming)
-    samples_on_current_page_ += decoded_samples_size;
+    samples_on_current_page_ += packet_samples;
 
     // RFC 7845 Section 4: End trimming for gapless playback
     // On the last packet of the EOS page, trim excess samples based on granule position delta
+    size_t keep_hi = packet_samples;
     if (is_last_on_page && is_eos && granule_pos > 0 &&
         static_cast<uint64_t>(granule_pos) != INVALID_GRANULE_POSITION &&
         prev_page_granule_position_ > 0) {
@@ -441,11 +465,11 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
                 size_t samples_to_trim =
                     static_cast<size_t>(samples_on_current_page_ - expected_samples_on_page);
 
-                if (samples_to_trim < decoded_samples_size) {
-                    decoded_samples_size -= samples_to_trim;
+                if (samples_to_trim < keep_hi) {
+                    keep_hi -= samples_to_trim;
                 } else {
                     // Entire packet should be trimmed (encoder shouldn't do this, but handle it)
-                    decoded_samples_size = 0;
+                    keep_hi = 0;
                 }
             }
         }
@@ -459,11 +483,9 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
         samples_on_current_page_ = 0;
     }
 
-    return apply_pre_skip(output, decoded_samples_size, output_channels_, samples_decoded);
-}
-
-OggOpusResult OggOpusDecoder::apply_pre_skip(uint8_t* output, size_t decoded_samples,
-                                             uint8_t output_channels, size_t& samples_decoded) {
+    // RFC 7845 Section 4.2: pre-skip discards the stream's first samples. It is measured against
+    // the running total of post-trim samples, so it is resolved after end trimming.
+    size_t keep_lo = 0;
     if (!pre_skip_applied_ && opus_head_->pre_skip > 0) {
         // Validate sample_rate_ is one of the allowed Opus sample rates
         if (sample_rate_ != OPUS_SAMPLE_RATE_8K && sample_rate_ != OPUS_SAMPLE_RATE_12K &&
@@ -477,40 +499,94 @@ OggOpusResult OggOpusDecoder::apply_pre_skip(uint8_t* output, size_t decoded_sam
             (static_cast<uint64_t>(opus_head_->pre_skip) * static_cast<uint64_t>(sample_rate_)) /
             OPUS_SAMPLE_RATE_48K;
 
-        if (samples_decoded_total_ + decoded_samples <= pre_skip_at_sample_rate) {
-            // Entire frame is within pre-skip range
-            samples_decoded_total_ += decoded_samples;
-            samples_decoded = 0;
-            return OGG_OPUS_OK;
-        }
-        if (samples_decoded_total_ < pre_skip_at_sample_rate) {
-            // Partial frame needs to be skipped
-            size_t skip_count =
-                static_cast<size_t>(pre_skip_at_sample_rate - samples_decoded_total_);
-
-            if (skip_count > decoded_samples) {
+        if (samples_decoded_total_ + keep_hi <= pre_skip_at_sample_rate) {
+            // Every sample of this packet is within the pre-skip range
+            keep_lo = keep_hi;
+        } else if (samples_decoded_total_ < pre_skip_at_sample_rate) {
+            // The packet straddles the end of the pre-skip range
+            keep_lo = static_cast<size_t>(pre_skip_at_sample_rate - samples_decoded_total_);
+            if (keep_lo > keep_hi) {
                 return OGG_OPUS_INPUT_INVALID;
             }
-
-            size_t keep_count = decoded_samples - skip_count;
-
-            // Shift samples to remove skipped portion (working with bytes)
-            size_t skip_bytes = skip_count * output_channels * sizeof(int16_t);
-            size_t keep_bytes = keep_count * output_channels * sizeof(int16_t);
-            memmove(output, output + skip_bytes, keep_bytes);
-
-            samples_decoded_total_ += decoded_samples;
-            samples_decoded = keep_count;
             pre_skip_applied_ = true;
-            return OGG_OPUS_OK;
+        } else {
+            pre_skip_applied_ = true;
         }
-
-        pre_skip_applied_ = true;
     }
 
-    samples_decoded_total_ += decoded_samples;
-    samples_decoded = decoded_samples;
+    samples_decoded_total_ += keep_hi;
+    window_lo_ = keep_lo;
+    window_hi_ = keep_hi;
     return OGG_OPUS_OK;
+}
+
+OggOpusResult OggOpusDecoder::emit_audio(const uint8_t* packet_data, size_t packet_len,
+                                         uint8_t* output, size_t output_size,
+                                         size_t& samples_decoded) {
+    samples_decoded = 0;
+
+    const size_t frame_bytes = output_channels_ * sizeof(int16_t);
+    if (output_size < frame_bytes) {
+        return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
+    }
+    // Only whole frames are ever written, so ignore a partial frame's worth of trailing room.
+    const size_t usable = (output_size / frame_bytes) * frame_bytes;
+
+    size_t written = 0;
+    bool first_pull = packet_data != nullptr;
+    while (usable - written >= frame_bytes) {
+        if (!first_pull && packet_decoder_->get_pending_bytes() == 0) {
+            break;  // The packet is spent
+        }
+        size_t pulled_bytes = 0;
+        OpusPacketResult packet_result =
+            packet_decoder_->decode(first_pull ? packet_data : nullptr, first_pull ? packet_len : 0,
+                                    output + written, usable - written, pulled_bytes);
+        first_pull = false;
+        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            packet_in_flight_ = false;
+            samples_decoded = 0;
+            return map_packet_decoder_result(packet_result);
+        }
+        if (pulled_bytes == 0) {
+            break;  // No progress is possible; avoid spinning
+        }
+
+        // Keep only the part of this piece that falls inside the packet's visible range. A piece
+        // entirely outside it leaves `written` where it was, so the next pull overwrites it.
+        const size_t piece_lo = window_pos_;
+        const size_t piece_hi = piece_lo + pulled_bytes / frame_bytes;
+        window_pos_ = piece_hi;
+        const size_t keep_lo = std::max(piece_lo, window_lo_);
+        const size_t keep_hi = std::min(piece_hi, window_hi_);
+        if (keep_hi > keep_lo) {
+            if (keep_lo > piece_lo) {
+                memmove(output + written, output + written + (keep_lo - piece_lo) * frame_bytes,
+                        (keep_hi - keep_lo) * frame_bytes);
+            }
+            written += (keep_hi - keep_lo) * frame_bytes;
+        }
+    }
+
+    packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
+    samples_decoded = written / frame_bytes;
+    return OGG_OPUS_OK;
+}
+
+size_t OggOpusDecoder::get_pending_samples() const {
+    if (!packet_in_flight_ || !packet_decoder_) {
+        return 0;
+    }
+    const size_t frame_bytes = output_channels_ * sizeof(int16_t);
+    if (frame_bytes == 0) {
+        return 0;
+    }
+    // Samples still to come from the Opus decoder, minus the ones the window will drop.
+    const size_t undecoded = packet_decoder_->get_pending_bytes() / frame_bytes;
+    const size_t piece_hi = window_pos_ + undecoded;
+    const size_t keep_lo = std::max(window_pos_, window_lo_);
+    const size_t keep_hi = std::min(piece_hi, window_hi_);
+    return (keep_hi > keep_lo) ? (keep_hi - keep_lo) : 0;
 }
 
 OggOpusDecoder::OggOpusDecoder(bool enable_crc, uint32_t sample_rate, uint8_t channels)
@@ -566,6 +642,10 @@ void OggOpusDecoder::reset() {
     packets_on_current_page_ = 0;
     first_audio_page_samples_ = -1;  // -1 = not yet on first audio page
     eos_seen_ = false;
+    packet_in_flight_ = false;
+    window_lo_ = 0;
+    window_hi_ = 0;
+    window_pos_ = 0;
 }
 
 uint32_t OggOpusDecoder::get_sample_rate() const {
@@ -632,8 +712,9 @@ bool OggOpusDecoder::is_initialized() const {
 OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uint8_t* output,
                                      size_t output_size, size_t& bytes_consumed,
                                      size_t& samples_decoded) {
-    // Validate input pointer
-    if (!input) {
+    // Validate input pointer. A null input is allowed only with no bytes, which is how a caller
+    // drains the output still pending from the last packet after its input runs out.
+    if (!input && input_len > 0) {
         return OGG_OPUS_INPUT_INVALID;
     }
 
@@ -642,9 +723,15 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         if (!output) {
             return OGG_OPUS_INPUT_INVALID;
         }
-        if (output_size == 0) {
+        if (output_size < static_cast<size_t>(output_channels_) * sizeof(int16_t)) {
             return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
         }
+    }
+
+    // Output still owed from the packet in flight goes out before any more input is read.
+    if (packet_in_flight_) {
+        bytes_consumed = 0;
+        return emit_audio(nullptr, 0, output, output_size, samples_decoded);
     }
 
     // RFC 7845 Section 3: Enforce end of stream validation
