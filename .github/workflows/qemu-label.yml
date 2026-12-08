@@ -1,0 +1,38 @@
+---
+# Adding the `ci-run-qemu` label to a PR runs the Xtensa QEMU conformance jobs on its head commit
+# without re-running the rest of the suite.
+#
+# This lives outside ci.yml on purpose. Branch protection requires "CI success" and reads the newest
+# check run of that name on the head commit. A `labeled` run inside ci.yml skipped every other job,
+# so its "CI success" passed and replaced the result of a failed full run: labeling a red PR could
+# make it mergeable. Making that job fail or skip on such runs does not help either: GitHub reports a
+# skipped job as passing, even as a required check, and a forced failure would block a green PR. So
+# ci.yml no longer triggers on `labeled`, and "CI success" only ever comes from a full run.
+#
+# The trade-off: a failure here shows as a red check on the PR but does not block merging by itself.
+# The label stays on the PR, though, and ci.yml runs QEMU on every later push while it is present,
+# inside "CI success".
+name: QEMU on label
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Key on the label name: every label fires this workflow, so a shared group would let an unrelated
+  # label (whose run skips) cancel an in-progress QEMU run. Re-adding `ci-run-qemu` supersedes the
+  # earlier run.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  qemu:
+    name: QEMU
+    # Only the label just added counts, so labeling a PR that already carries `ci-run-qemu` with
+    # something else doesn't start a redundant run.
+    if: github.event.label.name == 'ci-run-qemu'
+    uses: ./.github/workflows/qemu-conformance.yml

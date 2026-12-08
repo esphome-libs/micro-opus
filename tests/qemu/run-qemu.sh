@@ -5,7 +5,7 @@
 #
 # This validates the decoder + Xtensa LX7 assembly built with xtensa-gcc, which
 # the host suite (host gcc/clang) cannot. CI runs the same firmware the same way
-# in the espressif/idf image (the cross-qemu job in .github/workflows/ci.yml).
+# in the espressif/idf image (.github/workflows/qemu-conformance.yml).
 #
 # Usage:
 #   tests/qemu/run-qemu.sh [--variant float|fixed] [--no-build] [--timeout SECONDS]

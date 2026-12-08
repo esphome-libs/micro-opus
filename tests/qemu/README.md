@@ -64,8 +64,10 @@ tests/qemu/run-qemu.sh --no-build --timeout 900
 Each variant builds in `build/<variant>/` with its own `sdkconfig`, and later runs
 build incrementally; delete the directory to pick up a change to the
 `sdkconfig.defaults` files. CI builds with the same `idf.py` command in the
-`espressif/idf` container, then runs this script with `--no-build`; see the
-`cross-qemu` job in `.github/workflows/ci.yml`.
+`espressif/idf` container, then runs this script with `--no-build`; see
+`.github/workflows/qemu-conformance.yml`. `ci.yml` calls it when the on-target build
+changes, and adding the `ci-run-qemu` label to a PR runs it once on demand
+(`qemu-label.yml`) and on every later push while the label stays.
 
 ## Files
 
