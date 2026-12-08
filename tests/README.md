@@ -64,9 +64,9 @@ rather than failing. The fetch script pulls the RFC 8251 set by default; overrid
 | `test_raw_packet` | `OpusPacketDecoder`: encode/decode round-trip, buffer-too-small recovery, PLC, reset |
 | `test_silent_channels` | `OggOpusDecoder`: channel mapping family 1 with a silent channel (value 255) |
 | `test_chunked` | `OggOpusDecoder`: reassembling a real multi-page stream fed 64 bytes at a time |
-| `test_partial_output` | Both decoders: output buffers from one frame up, byte-identical to a whole-packet decode |
+| `test_partial_output` | Both decoders: small output buffers match a whole-packet decode byte for byte |
 | `conformance_vectors` | Patched libopus: official vectors decoded by us vs reference decodes (`opus_compare`) |
-| `conformance_vectors_partial` | The same vectors through a 100-byte output buffer, so every packet is split |
+| `conformance_vectors_partial` | The same vectors through a 100-byte output buffer |
 
 ### Why the conformance test uses `opus_compare`
 

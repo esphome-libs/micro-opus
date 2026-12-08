@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """Check opus_to_wav's small-output-buffer decodes against its whole-buffer decode.
 
-For every .opus file in the data directories, decode it once with the default output
-buffer (a whole packet per call) as the reference, then again with each
---output-frames and --chunk-size combination, and require byte-identical WAV files.
-
-A file whose reference decode fails is skipped only when the decoder rejected it
-cleanly: exit status 1 with opus_to_wav's own error message and no sanitizer report.
-A crash, a sanitizer report, a timeout or any other failure fails the run, and so does
-a run that compares nothing.
+Decodes every .opus file with the default buffer, then with each --output-frames and
+--chunk-size combination, and requires byte-identical WAV files. Files the decoder
+rejects cleanly are skipped; crashes, sanitizer reports, timeouts, or comparing
+nothing fail the run.
 
 Usage:
     test_partial_output.py --decoder build/opus_to_wav [--data-dir DIR ...]
@@ -63,8 +59,7 @@ def main():
     parser.add_argument("--decoder", required=True, help="path to the opus_to_wav binary")
     parser.add_argument("--data-dir", action="append",
                         help="directory of .opus files (repeatable)")
-    # 959 and 961 straddle the 960-frame boundary of a 20 ms packet at 48 kHz; 2879 and 2881 do the
-    # same for a 60 ms packet, so a packet's output ends partway through a buffer.
+    # Sizes around 20 ms and 60 ms packets at 48 kHz
     parser.add_argument("--output-frames", type=int_list,
                         default=[1, 7, 100, 959, 960, 961, 2879, 2881])
     parser.add_argument("--chunk-sizes", type=int_list, default=[4096, 37])

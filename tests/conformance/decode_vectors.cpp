@@ -23,9 +23,7 @@
 //
 // Usage: decode_vectors <channels:1|2> <input.bit> <output.sw> [--output-bytes <n>]
 //
-// --output-bytes gives decode() an output buffer of n bytes instead of one sized for the worst-case
-// packet, which exercises the partial-output path: each packet is then written out across several
-// calls. The PCM must come out identical either way, so the same opus_compare check applies.
+// --output-bytes sets an n-byte output buffer to exercise partial output; the PCM must not change.
 
 #include "micro_opus/opus_packet_decoder.h"
 
@@ -130,9 +128,7 @@ int main(int argc, char** argv) {
             break;
         }
 
-        // The packet goes out over as many calls as the output buffer needs. With the default
-        // buffer that is always exactly one call; with --output-bytes it may be many, and the
-        // calls after the first ignore their input.
+        // With --output-bytes a packet may take several calls
         bool first_call = true;
         for (;;) {
             size_t bytes_written = 0;

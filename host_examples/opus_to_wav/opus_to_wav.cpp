@@ -27,8 +27,7 @@
 #include <iostream>
 #include <vector>
 
-// Decoding a 20 ms stereo frame at 48 kHz needs 960 * 2 samples; the buffer grows if a stream
-// needs more.
+// Default output buffer: 20 ms of 48 kHz stereo
 static const size_t DEFAULT_PCM_SAMPLES = static_cast<size_t>(960) * 2;
 static const size_t DEFAULT_CHUNK_SIZE = 4096;
 
@@ -66,7 +65,6 @@ int main(int argc, char* argv[]) {
         size_t output_frames = 0;  // 0 = size the buffer for a whole packet
         size_t chunk_size = DEFAULT_CHUNK_SIZE;
 
-        // Options may come before or after the two file names.
         for (int i = 1; i < argc; ++i) {
             const bool is_frames = std::strcmp(argv[i], "--output-frames") == 0;
             const bool is_chunk = std::strcmp(argv[i], "--chunk-size") == 0;
@@ -116,8 +114,8 @@ int main(int argc, char* argv[]) {
         // Input buffer - just read chunks sequentially, decoder handles buffering internally
         std::vector<uint8_t> input_buffer(chunk_size);
 
-        // Output PCM buffer - start with a typical 20 ms stereo frame, resized once the stream's
-        // channel count is known (to --output-frames) or if a packet needs more room.
+        // Output PCM buffer - resized to --output-frames once the format is known, or grown if a
+        // packet needs more room
         std::vector<int16_t> pcm_buffer(DEFAULT_PCM_SAMPLES);
 
         WavWriter* wav_writer = nullptr;
@@ -141,9 +139,8 @@ int main(int argc, char* argv[]) {
 
             total_bytes_read += static_cast<size_t>(bytes_read);
 
-            // Decode from this chunk - decoder may need multiple calls per chunk. Output still
-            // pending from a packet keeps the loop going after the chunk is used up, so a small
-            // --output-frames buffer never loses the tail of a packet.
+            // Decode from this chunk - decoder may need multiple calls per chunk, and more after it
+            // while output is pending
             size_t chunk_offset = 0;
             while (chunk_offset < static_cast<size_t>(bytes_read) ||
                    decoder.get_pending_samples() > 0) {
@@ -174,8 +171,6 @@ int main(int argc, char* argv[]) {
                               << (channels == 1 ? " (mono)" : " (stereo)") << "\n";
                     std::cout << "  Pre-skip: " << decoder.get_pre_skip() << " samples\n";
 
-                    // With --output-frames, pin the buffer to exactly that many frames now that
-                    // the channel count is known, so decode() has to output packets in pieces.
                     if (output_frames > 0) {
                         pcm_buffer.assign(output_frames * channels, 0);
                         std::cout << "  Output buffer: " << output_frames << " frames ("
@@ -194,9 +189,7 @@ int main(int argc, char* argv[]) {
 
                 // Standard C error checking: result != 0 means error
                 if (result != 0) {
-                    // Handle buffer too small by resizing and retrying. With a buffer of at least
-                    // one frame this only happens for a multistream stream, which decodes a whole
-                    // packet per call, so --output-frames does not apply to it.
+                    // Handle buffer too small (multistream only) by resizing and retrying
                     if (result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL) {
                         size_t required_bytes = decoder.get_required_output_buffer_size();
                         size_t required_samples = required_bytes / sizeof(int16_t);

@@ -82,8 +82,7 @@ static const AudioConfig AUDIO_CONFIGS[] = {
 
 static const int NUM_AUDIO_TYPES = sizeof(AUDIO_CONFIGS) / sizeof(AUDIO_CONFIGS[0]);
 
-// Output buffer, in frames, for the partial-output comparison pass: 5 ms at 48 kHz, a quarter of a
-// 20 ms packet, so each packet is handed back over several decode() calls.
+// Output buffer for the partial-output pass: 5 ms at 48 kHz, a quarter of a 20 ms packet
 static const size_t PARTIAL_OUTPUT_FRAMES = 240;
 
 // Statistics structure for tracking timing data
@@ -154,12 +153,8 @@ static void log_stats(const char* prefix, const char* name, Stats* s) {
              name, s->min_us, s->max_us, avg, stddev, s->count);
 }
 
-// Decode the full test audio file and return results.
-//
-// output_frames sizes the PCM output buffer: 0 (the default) gives decode() a 20 ms buffer, grown
-// if a packet needs more, so every call outputs a whole packet. A smaller value pins the buffer to
-// that many frames, which makes the decoder output each packet across several calls (see "Small
-// Output Buffers" in the README) and measures what that costs on target.
+// Decode the full test audio file and return results. output_frames sets the output buffer size;
+// 0 uses a 20 ms buffer that grows to fit a packet.
 static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_size,
                                      size_t output_frames = 0) {
     DecodeResult result{};
@@ -181,8 +176,7 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
     // Start timing
     int64_t iteration_start = esp_timer_get_time();
 
-    // Decode loop. The pending check keeps the loop going after the input runs out, so a packet
-    // larger than the output buffer is not cut short.
+    // Decode loop; keep calling while output is pending, even after the input runs out
     while (input_remaining > 0 || decoder.get_pending_samples() > 0) {
         size_t bytes_consumed = 0;
         size_t samples_decoded = 0;
@@ -196,8 +190,7 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
 
         int64_t frame_time = esp_timer_get_time() - frame_start;
 
-        // Once initialized, allocate the PCM buffer: either the requested number of frames, or a
-        // typical 20 ms frame (auto-resized below if a packet needs more)
+        // Once initialized, allocate the PCM buffer (auto-resized below if needed)
         if (pcm_buffer.empty() && decoder.is_initialized()) {
             size_t frames = (output_frames > 0) ? output_frames : decoder.get_sample_rate() / 50;
             pcm_buffer.resize(frames * decoder.get_channels());
@@ -211,8 +204,6 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
         // Check for errors
         if (decode_result != micro_opus::OGG_OPUS_OK) {
             // Handle buffer too small by resizing and retrying
-            // With a buffer of at least one frame this only happens for a multistream stream,
-            // which decodes a whole packet per call.
             if (decode_result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL) {
                 size_t required_bytes = decoder.get_required_output_buffer_size();
                 size_t required_samples = required_bytes / sizeof(int16_t);
@@ -231,8 +222,7 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
         input_ptr += bytes_consumed;
         input_remaining -= bytes_consumed;
 
-        // Prevent infinite loops. A call that outputs pending samples consumes no input, so it
-        // counts as progress.
+        // Prevent infinite loops (outputting pending samples counts as progress)
         if (bytes_consumed == 0 && samples_decoded == 0 && input_remaining > 0) {
             result.success = false;
             break;
@@ -313,9 +303,7 @@ extern "C" void app_main(void) {
         ESP_LOGI(TAG, "");
         ESP_LOGI(TAG, "=== Iteration %lu ===", iteration);
 
-        // Partial output: decode each file twice single-threaded, once with the default
-        // whole-packet buffer and once with a buffer a quarter that size, so the pending-output
-        // path's cost on target is visible. See "Small Output Buffers" in the README.
+        // Partial output: compare a whole-packet buffer with a quarter-packet one
         for (int audio_idx = 0; audio_idx < NUM_AUDIO_TYPES; audio_idx++) {
             const AudioConfig* config = &AUDIO_CONFIGS[audio_idx];
             DecodeResult whole = decode_full_file(config->data, config->size);

@@ -222,10 +222,8 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
     const int FRAME_SIZE = audio->sample_rate / 50;  // 320 for 16kHz, 960 for 48kHz
 
     // Buffers - static to avoid stack overflow
-    // Decoded audio accumulates in accum_buffer until a 20 ms frame is ready to encode. It holds
-    // two 20 ms frames at 48 kHz stereo (3840 int16 samples), and the decoder writes straight into
-    // its free space: a packet larger than that space is handed back over several decode() calls
-    // instead of overflowing the buffer.
+    // Decoded audio accumulates in accum_buffer (two 20 ms frames at 48 kHz stereo) until a frame
+    // is ready to encode. The decoder writes straight into its free space.
     static int16_t accum_buffer[960 * 2 * 2];
     static uint8_t encoded_output[16000];  // Max recommended Opus packet size
     size_t accum_samples = 0;              // Samples per channel in accum_buffer
@@ -235,8 +233,7 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
     const uint8_t* input_ptr = audio->data;
     size_t input_remaining = audio->size;
 
-    // Process packet by packet. The pending check keeps decoding after the input runs out, so the
-    // end of a packet larger than the free space is not lost.
+    // Process packet by packet, draining pending output after the input runs out
     while (input_remaining > 0 || decoder.get_pending_samples() > 0 ||
            accum_samples >= FRAME_SIZE) {
         // If we have enough samples, encode a frame
@@ -270,9 +267,8 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
         if (!result.success)
             break;
 
-        // Decode more samples if available: new input, or the rest of a packet that did not fit.
-        // The encode loop above leaves less than one 20 ms frame behind, so the free space always
-        // holds at least one frame and decode() never reports OUTPUT_BUFFER_TOO_SMALL.
+        // Decode more samples if available. The encode loop leaves under 20 ms behind, so there
+        // is always room for at least one frame.
         if (input_remaining > 0 || decoder.get_pending_samples() > 0) {
             size_t bytes_consumed = 0;
             size_t samples_decoded = 0;
@@ -291,7 +287,7 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
                 break;  // End of stream or error
             }
 
-            // A call that outputs pending samples consumes no input, so it counts as progress.
+            // Outputting pending samples counts as progress
             if (bytes_consumed == 0 && samples_decoded == 0 && input_remaining > 0) {
                 ESP_LOGE(TAG, "Decode stalled");
                 result.success = false;

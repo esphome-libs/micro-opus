@@ -9,9 +9,7 @@
 # Usage: run_vectors.sh <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate] [out_bytes]
 #   tmpdir    defaults to the current directory (scratch .sw files land in $PWD if omitted).
 #   rate      defaults to 48000 (all RFC 8251 vectors are 48 kHz).
-#   out_bytes gives decode_vectors an output buffer of that many bytes instead of one sized for
-#             the worst-case packet, so every vector is decoded through the partial-output path.
-#             The PCM must still match the reference, so the same comparison applies.
+#   out_bytes decodes through an output buffer of that many bytes (partial output).
 set -uo pipefail
 
 if [ "$#" -lt 3 ]; then

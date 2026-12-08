@@ -58,13 +58,9 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 2. **Staging build system** - Copies opus to `build/opus-staged/`, applies patches, builds from there
 3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread 120KB working memory
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
-5. **Partial output** - Both decoders accept an output buffer down to one frame (`channels * 2`
-   bytes). A packet that does not fit is split on Opus frame boundaries by re-framing each frame as
-   a code 0 packet (`toc & 0xFC` + frame bytes) through the public `opus_packet_parse()` /
-   `opus_decode()` API, so no libopus patch is involved. A buffer that takes the whole packet keeps
-   the original single-call path, with no copy and no extra allocation. Multistream (channel mapping
-   family 1) is the exception and still needs a whole-packet buffer. See "Small Output Buffers" in
-   README.md
+5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
+   time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
+   patch. Multistream still needs a whole-packet buffer
 
 ## Configuration (Kconfig)
 
@@ -128,11 +124,7 @@ git add lib/opus
 - **Pseudostack overflow** - If decode fails, may need to increase `CONFIG_OPUS_PSEUDOSTACK_SIZE`
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
-- **Partial output equivalence** - Any change to the decode path must keep small-buffer output
-  byte-identical to whole-buffer output: run `test_partial_output`,
-  `ctest -L conformance` (which includes `conformance_vectors_partial`), and
-  `host_examples/opus_to_wav/test_partial_output.py`
-- **A frame cannot be split** - SILK and hybrid frames exist only in the caller's buffer (SILK
-  resamples through pseudostack temporaries and its range decode cannot be re-run), so one Opus
-  frame is the smallest unit the decoder can produce; sub-frame output comes from holding that
-  frame, not from decoding less of it
+- **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,
+  `ctest -L conformance`, and `host_examples/opus_to_wav/test_partial_output.py`
+- **An Opus frame can't be split** - SILK/hybrid output exists only in the caller's buffer, so
+  sub-frame output comes from holding a decoded frame

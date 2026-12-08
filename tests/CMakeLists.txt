@@ -138,9 +138,7 @@ if(NOT WIN32)
                 ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(conformance_vectors PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 
-    # The same vectors again through the partial-output path: a 100-byte output buffer forces
-    # every packet out over many decode() calls, so the frame splitting, the holding buffer and
-    # the packet copy all have to reproduce the reference PCM exactly.
+    # The same vectors through a 100-byte output buffer, so every packet takes several calls.
     add_test(NAME conformance_vectors_partial
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/conformance/run_vectors.sh
                 $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>

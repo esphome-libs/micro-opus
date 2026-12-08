@@ -12,13 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Equivalence test for partial output: decoding a stream into a buffer smaller than a packet must
-// produce exactly the same PCM as decoding it into a whole-packet buffer. Builds real Ogg Opus
-// streams in memory (libopus-encoded sine packets) with both single-frame and multi-frame packets,
-// then decodes each one at a range of output buffer sizes, from one frame upward, and requires
-// byte-identical output. Also covers OpusPacketDecoder directly, packet-loss concealment, and the
-// buffer size below which the decoders refuse to decode. Build with -DENABLE_SANITIZERS=ON to
-// catch overruns in the holding and packet-copy buffers.
+// Partial output: decoding into a buffer smaller than a packet must produce exactly the same PCM
+// as a whole-packet buffer. Covers single- and multi-frame packets in Ogg streams and raw, plus
+// concealment, sub-frame buffers, end trimming and corrupt packets.
 
 #include "micro_opus/ogg_opus_decoder.h"
 #include "micro_opus/opus_packet_decoder.h"
@@ -50,7 +46,7 @@ void check(bool condition, const char* message) {
     }
 }
 
-// One 20 ms stereo sine frame, phase-continuous across calls so the encoder sees real audio.
+// One 20 ms stereo sine frame, phase-continuous across calls
 void fill_sine(std::vector<int16_t>& pcm, int packet_index) {
     pcm.resize(static_cast<size_t>(FRAME_SAMPLES) * CHANNELS);
     for (int i = 0; i < FRAME_SAMPLES; ++i) {
@@ -73,8 +69,7 @@ std::vector<std::vector<uint8_t>> encode_frames(int count) {
         ++g_failures;
         return frames;
     }
-    // Constant bitrate keeps every frame the same configuration, which the repacketizer below
-    // requires when it merges frames into one packet.
+    // CBR keeps every frame's configuration identical, as the repacketizer requires.
     // OPUS_SET_* expand to libopus control macros that cast C-style internally (opus_defines.h);
     // silence -Wold-style-cast for these vendored-macro calls.
 #pragma GCC diagnostic push
@@ -100,8 +95,7 @@ std::vector<std::vector<uint8_t>> encode_frames(int count) {
     return frames;
 }
 
-// Merge `group` consecutive 20 ms frames into one Opus packet (RFC 6716 code 2/3 framing), so the
-// decoder has to split packets on frame boundaries. group == 1 returns the frames unchanged.
+// Merge `group` consecutive frames into one multi-frame packet (group == 1: unchanged)
 std::vector<std::vector<uint8_t>> group_frames(const std::vector<std::vector<uint8_t>>& frames,
                                                int group) {
     if (group <= 1) {
@@ -144,8 +138,7 @@ std::vector<std::vector<uint8_t>> group_frames(const std::vector<std::vector<uin
     return packets;
 }
 
-// Mux packets into a complete Ogg Opus byte stream, one packet per page. The EOS page's granule
-// position is short by `end_trim` samples so gapless end trimming has something to drop.
+// Mux packets into an Ogg Opus stream, one per page, with `end_trim` samples of end trimming
 std::vector<uint8_t> build_ogg_stream(const std::vector<std::vector<uint8_t>>& packets,
                                       int samples_per_packet, uint64_t end_trim) {
     using namespace micro_opus_test;
@@ -172,7 +165,7 @@ std::vector<uint8_t> build_ogg_stream(const std::vector<std::vector<uint8_t>>& p
     return stream;
 }
 
-// Decode a whole stream with an output buffer of exactly `buffer_bytes`, returning the PCM.
+// Decode a whole stream with a `buffer_bytes` output buffer, returning the PCM
 std::vector<int16_t> decode_stream(const std::vector<uint8_t>& stream, size_t buffer_bytes,
                                    size_t input_chunk, const char* label) {
     micro_opus::OggOpusDecoder decoder;
@@ -181,8 +174,7 @@ std::vector<int16_t> decode_stream(const std::vector<uint8_t>& stream, size_t bu
     size_t pos = 0;
     size_t iterations = 0;
 
-    // Stop once the input is used up and nothing is pending: that is the documented end of the
-    // stream. A further call would hit the decoder's RFC 7845 end-of-stream guard.
+    // Stop once input is used up and nothing is pending (a further call hits the EOS guard)
     while (pos < stream.size() || decoder.get_pending_samples() > 0) {
         if (++iterations > MAX_ITERATIONS) {
             std::printf("  FAIL: %s exceeded the iteration limit\n", label);
@@ -233,9 +225,8 @@ bool same_pcm(const std::vector<int16_t>& a, const std::vector<int16_t>& b, cons
     return true;
 }
 
-// Every stream is decoded at these output buffer sizes. 4 bytes is one stereo frame (the floor);
-// the rest straddle Opus frame boundaries in awkward ways, including sizes that are not a whole
-// number of frames and sizes just above and below one 20 ms frame (3840 bytes).
+// From one stereo frame (4 bytes) up, including non-whole-frame sizes and sizes around one 20 ms
+// Opus frame (3840 bytes)
 const size_t kBufferSizes[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 11524};
 
 void test_stream(const char* name, int group, uint64_t end_trim) {
@@ -250,7 +241,7 @@ void test_stream(const char* name, int group, uint64_t end_trim) {
     const int samples_per_packet = FRAME_SAMPLES * group;
     std::vector<uint8_t> stream = build_ogg_stream(packets, samples_per_packet, end_trim);
 
-    // Reference: an output buffer that takes any packet whole, fed the entire stream at once.
+    // Reference: whole-packet buffer
     const size_t whole_packet_bytes =
         static_cast<size_t>(samples_per_packet) * CHANNELS * sizeof(int16_t);
     std::vector<int16_t> reference = decode_stream(stream, whole_packet_bytes, 0, "reference");
@@ -269,8 +260,7 @@ void test_stream(const char* name, int group, uint64_t end_trim) {
         same_pcm(reference, pcm, label);
     }
 
-    // Small output buffer and tiny input chunks at the same time: the demuxer must not advance
-    // while a packet still has output owed.
+    // Small output and input chunks together: the demuxer must wait while output is pending
     {
         char label[96];
         std::snprintf(label, sizeof(label), "%s with a 100-byte buffer and 64-byte input", name);
@@ -279,8 +269,7 @@ void test_stream(const char* name, int group, uint64_t end_trim) {
     }
 }
 
-// OpusPacketDecoder on its own, with multi-frame packets: draining a packet one small buffer at a
-// time must match the whole-packet decode.
+// OpusPacketDecoder directly: small buffers must match the whole-packet decode
 void test_raw_packets(int group) {
     std::printf("OpusPacketDecoder, %d frame(s) per packet\n", group);
     std::vector<std::vector<uint8_t>> frames = encode_frames(6 * group);
@@ -396,7 +385,7 @@ void test_conceal_partial() {
     }
     same_pcm(reference, pcm, "partial conceal_loss");
 
-    // A concealment frame cannot start while a packet is still being written out.
+    // conceal_loss() is refused while output is pending
     micro_opus::OpusPacketDecoder busy(SAMPLE_RATE, CHANNELS);
     result = busy.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written);
     check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "partial decode succeeds");
@@ -407,7 +396,7 @@ void test_conceal_partial() {
     check(written == 0, "rejected conceal_loss clears bytes_written");
 }
 
-// Below one frame, both decoders refuse rather than stall.
+// Both decoders refuse buffers below one frame
 void test_below_one_frame() {
     std::printf("Output buffers below one frame\n");
     std::vector<std::vector<uint8_t>> frames = encode_frames(1);
@@ -431,8 +420,7 @@ void test_below_one_frame() {
     size_t consumed = 0;
     size_t samples = 0;
     micro_opus::OggOpusResult ogg_result = micro_opus::OGG_OPUS_OK;
-    // Feed headers first (a sub-frame buffer is accepted until decoding begins), then check that
-    // the first audio packet is refused.
+    // Headers accept any buffer; the first audio packet must be refused
     for (size_t i = 0; i < MAX_ITERATIONS; ++i) {
         ogg_result = ogg.decode(stream.data() + pos, stream.size() - pos, out.data(), out.size(),
                                 consumed, samples);
@@ -447,8 +435,7 @@ void test_below_one_frame() {
     check(ogg_result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL,
           "OggOpusDecoder rejects a sub-frame buffer once decoding begins");
 
-    // The rejection must clear both counters: a caller that reuses them across calls would
-    // otherwise advance its input by a stale bytes_consumed.
+    // The rejection must clear both counters
     consumed = 777;
     samples = 777;
     ogg_result = ogg.decode(stream.data() + pos, stream.size() - pos, out.data(), out.size(),
@@ -459,10 +446,8 @@ void test_below_one_frame() {
     check(samples == 0, "rejected decode clears samples_decoded");
 }
 
-// When the caller's buffer fills exactly where gapless end trimming starts, the rest of the last
-// packet is decoded only to be dropped. That must not keep the decoder "in flight": once
-// get_pending_samples() reports 0 the stream is finished, so the next call has to reach the
-// end-of-stream guard rather than return another empty success.
+// Buffer fills exactly where end trimming starts: once get_pending_samples() is 0, the next call
+// must hit the EOS guard rather than return an empty success.
 void test_trim_ends_at_buffer_boundary() {
     std::printf("End trimming that ends exactly at a buffer boundary\n");
     constexpr uint64_t END_TRIM = 500;  // The last packet keeps 960 - 500 = 460 samples
@@ -510,8 +495,7 @@ void test_trim_ends_at_buffer_boundary() {
     check(consumed == 0 && samples == 0, "the end-of-stream rejection outputs nothing");
 }
 
-// A corrupt packet is rejected the same way whatever the output buffer size, and leaves the
-// decoder usable for the next packet.
+// Corrupt packets fail at any buffer size and leave the decoder usable
 void test_corrupt_packet() {
     std::printf("Corrupt packets at both buffer sizes\n");
     std::vector<std::vector<uint8_t>> frames = encode_frames(2);
@@ -519,7 +503,7 @@ void test_corrupt_packet() {
         return;
     }
     const size_t frame_bytes = static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t);
-    // TOC config 31 with frame-count code 3 and a frame count of 0 is not a valid packet.
+    // Code 3 with a frame count of 0
     const std::vector<uint8_t> corrupt = {0xFB, 0x00, 0x00};
 
     const size_t sizes[] = {frame_bytes, 100};

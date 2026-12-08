@@ -35,16 +35,13 @@ namespace micro_opus {
 
 namespace {
 
-// RFC 6716 Section 3.1: the TOC byte's low two bits are the frame-count code. Clearing them turns
-// any TOC into a code 0 (single frame) TOC while preserving the configuration and stereo bits.
+// RFC 6716 3.1: clearing the TOC's frame-count bits makes it a code 0 (single frame) TOC
 constexpr uint8_t TOC_FRAME_COUNT_MASK = 0xFCU;
 
-// RFC 6716 Section 3.2.5: at most 48 frames (120 ms of 2.5 ms frames) in one packet.
+// RFC 6716 3.2.5: at most 48 frames per packet
 constexpr int MAX_FRAMES_PER_PACKET = 48;
 
-// Allocate one of the decoder's own buffers. On ESP32 this follows the same Kconfig memory
-// preference as the libopus decoder state (patches/custom_support.h), since these buffers are
-// decoder state too; on the host it is plain malloc.
+// Same Kconfig memory preference as the libopus decoder state (patches/custom_support.h)
 void* decoder_buffer_alloc(size_t size) {
 #ifdef ESP_PLATFORM
 #if defined(CONFIG_OPUS_STATE_PREFER_INTERNAL)
@@ -55,7 +52,7 @@ void* decoder_buffer_alloc(size_t size) {
 #elif defined(CONFIG_OPUS_STATE_INTERNAL_ONLY)
     return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #else
-    // CONFIG_OPUS_STATE_PREFER_PSRAM and the unconfigured default
+    // CONFIG_OPUS_STATE_PREFER_PSRAM and the default
     return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #endif
@@ -103,7 +100,6 @@ void OpusPacketDecoder::reset() {
 }
 
 void OpusPacketDecoder::reset_unit() {
-    // Drop the unit in flight and its undelivered output, keeping the buffers for reuse.
     this->packet_len_ = 0;
     this->hold_pos_ = 0;
     this->hold_end_ = 0;
@@ -122,8 +118,7 @@ bool OpusPacketDecoder::ensure_buffer(uint8_t*& buffer, size_t& capacity, size_t
     if (grown == nullptr) {
         return false;
     }
-    // Nothing in either buffer needs to survive a growth: the pending-output buffer is grown only
-    // when empty, and the packet copy is rewritten in full right after.
+    // Contents are not kept: hold_ only grows when empty, and packet_copy_ is rewritten after.
     decoder_buffer_free(buffer);
     buffer = grown;
     capacity = needed;
@@ -170,13 +165,12 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
 
     const size_t bytes_per_frame = this->output_frame_bytes();
     if (bytes_per_frame == 0) {
-        // Zero channels: rejected by opus_decoder_create() as an unsupported channel count.
+        // Zero channels; let opus_decoder_create() report it
         return this->ensure_decoder();
     }
     if (output_size_bytes < bytes_per_frame) {
         return OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL;
     }
-    // Only whole frames are ever written, so ignore a partial frame's worth of trailing room.
     const size_t usable = (output_size_bytes / bytes_per_frame) * bytes_per_frame;
 
     OpusPacketResult init_result = this->ensure_decoder();
@@ -184,14 +178,12 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return init_result;
     }
 
-    // Output still owed from the unit in flight goes out first; this call's input is ignored.
+    // Pending output goes out first; input is ignored until it is drained.
     if (this->get_pending_bytes() > 0) {
-        // The packet is needed only while frames of it are still undecoded, which happens only
-        // for a multi-frame packet, and that is always the one held in packet_copy_. Once every
-        // frame is decoded the pending output is all in hold_ and no packet is read.
+        // Only a multi-frame packet can have frames left, and it is always in packet_copy_
         const bool frames_left = !this->is_plc_ && this->next_frame_ < this->frame_count_;
         if (frames_left && this->packet_copy_ == nullptr) {
-            // Unreachable: a packet with frames left was copied when it arrived.
+            // Unreachable
             this->reset_unit();
             return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
         }
@@ -205,8 +197,6 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     this->is_plc_ = false;
     this->plc_frame_samples_ = 0;
 
-    // An invalid packet makes opus_packet_get_nb_samples() return < 0, leaving the required size
-    // at the previous packet's value; both paths below reject it.
     int nb_samples =
         opus_packet_get_nb_samples(input, static_cast<opus_int32>(input_len),
                                    static_cast<opus_int32>(this->pcm_format_.sample_rate()));
@@ -214,9 +204,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         this->required_output_bytes_ = static_cast<size_t>(nb_samples) * bytes_per_frame;
     }
 
-    // Whole-packet fast path: when the caller's buffer takes everything, hand the packet to
-    // libopus as it stands. This is the original single-call decode, so a caller sized for
-    // max_output_bytes() pays nothing for partial output: no packet split, no copy, no buffers.
+    // Fast path: the whole packet fits, so decode it in one call with no split or copy.
     if (nb_samples > 0 && usable >= this->required_output_bytes_) {
         int max_frame_size =
             static_cast<int>(std::min(usable / bytes_per_frame, static_cast<size_t>(INT_MAX)));
@@ -231,10 +219,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return OPUS_PACKET_DECODER_SUCCESS;
     }
 
-    // Partial path: split the packet into its frames and decode them one at a time, so only one
-    // frame of PCM ever has to be held. The split needs the packet's sample count, so a packet
-    // opus_packet_get_nb_samples() could not read is rejected here rather than handed to
-    // opus_decode(), which would reject it too.
+    // Partial path: decode the packet one Opus frame at a time.
     if (nb_samples <= 0) {
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
@@ -251,10 +236,8 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     this->frame_out_bytes_ =
         (static_cast<size_t>(nb_samples) / static_cast<size_t>(count)) * bytes_per_frame;
 
-    // A multi-frame packet always outlives this call here (the fast path above covers every case
-    // where the buffer takes the whole packet), and re-framing a frame as a code 0 packet needs a
-    // writable packet, so take a copy now. A single-frame packet is already a code 0 packet and
-    // leaves no frames behind, so it is decoded from the caller's buffer as it stands.
+    // A multi-frame packet outlives this call and is re-framed in place, so it needs a writable
+    // copy. A single-frame packet is decoded in full on this call, straight from the input.
     const uint8_t* packet = input;
     this->packet_len_ = input_len;
     if (count > 1) {
@@ -292,7 +275,6 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
         return init_result;
     }
 
-    // A concealment frame cannot be interleaved with a packet that is still being written out.
     if (this->get_pending_bytes() > 0) {
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
@@ -313,7 +295,6 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
     const size_t bytes_per_frame = this->output_frame_bytes();
 
     for (;;) {
-        // Hand out what an earlier call could not fit.
         if (this->hold_pos_ < this->hold_end_) {
             size_t take = std::min(this->hold_end_ - this->hold_pos_, usable - bytes_written);
             std::memcpy(output + bytes_written, this->hold_ + this->hold_pos_, take);
@@ -327,7 +308,6 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
 
         const size_t room = usable - bytes_written;
         if (room < bytes_per_frame || this->next_frame_ >= this->frame_count_) {
-            // The buffer is full (to within one frame), or the unit in flight is spent.
             if (this->next_frame_ >= this->frame_count_ && this->hold_end_ == 0) {
                 this->frame_count_ = 0;
                 this->next_frame_ = 0;
@@ -339,7 +319,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
         size_t samples_written = 0;
         OpusPacketResult result = OPUS_PACKET_DECODER_SUCCESS;
         if (room >= this->frame_out_bytes_) {
-            // The whole frame fits: decode straight into the caller's buffer, no copy.
+            // The frame fits: decode straight into the caller's buffer.
             result = this->decode_one_frame(packet, packet_len, output + bytes_written,
                                             room / bytes_per_frame, samples_written);
             if (result < 0) {
@@ -349,8 +329,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
             }
             bytes_written += samples_written * bytes_per_frame;
         } else {
-            // Only part of the frame fits. Decode it whole into the holding buffer; the top of the
-            // loop writes out as much as there is room for and the rest stays pending.
+            // Only part fits: decode into hold_, and the top of the loop copies out what fits.
             if (!ensure_buffer(this->hold_, this->hold_capacity_, this->frame_out_bytes_)) {
                 bytes_written = 0;
                 this->reset_unit();
@@ -381,19 +360,13 @@ OpusPacketResult OpusPacketDecoder::decode_one_frame(const uint8_t* packet, size
 
     int decoded = 0;
     if (this->is_plc_) {
-        // A null packet asks libopus to synthesize one frame of concealment audio from recent
-        // history.
         decoded =
             opus_decode(this->opus_decoder_, nullptr, 0, reinterpret_cast<int16_t*>(dest),
                         static_cast<int>(std::min(dest_samples, this->plc_frame_samples_)), 0);
     } else {
-        // Re-frame the wanted frame as a code 0 packet. libopus decodes a multi-frame packet by
-        // calling its single-frame path once per frame with the mode, bandwidth, frame size and
-        // stream channels taken from the one shared TOC, so decoding the frames in order as code 0
-        // packets carries the same inter-frame state and yields the same PCM. The frame's payload
-        // already sits in the packet, so the code 0 TOC goes in the byte just before it, which is
-        // saved and put back; the byte is the original TOC for the first frame and framing or
-        // payload of an earlier frame after that.
+        // Decode the frame as a code 0 packet. libopus decodes a multi-frame packet as a run of
+        // single frames sharing one TOC, so doing the same here yields identical PCM. The code 0
+        // TOC is written into the byte before the frame, then restored.
         const unsigned char* frames[MAX_FRAMES_PER_PACKET];
         opus_int16 frame_sizes[MAX_FRAMES_PER_PACKET];
         unsigned char toc = 0;
@@ -403,15 +376,13 @@ OpusPacketResult OpusPacketDecoder::decode_one_frame(const uint8_t* packet, size
             return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
         }
         if (count == 1) {
-            // Already a single-frame packet: hand it over untouched (and it may be read-only).
+            // Already code 0 (and possibly read-only): decode as is
             decoded =
                 opus_decode(this->opus_decoder_, packet, static_cast<opus_int32>(packet_len),
                             reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples), 0);
         } else {
-            // Only reachable for a packet held in packet_copy_, which this class owns and may
-            // write to, so go through that buffer rather than the const pointers the parse
-            // returned. RFC 6716 puts padding at the end of a packet and every frame after at
-            // least the TOC byte, so the byte before a frame is always inside the packet.
+            // packet is packet_copy_ here. Every frame follows at least the TOC byte, so the byte
+            // before it is inside the packet.
             const size_t offset = static_cast<size_t>(frames[this->next_frame_] - packet);
             uint8_t* code0 = this->packet_copy_ + offset - 1;
             const uint8_t saved = *code0;

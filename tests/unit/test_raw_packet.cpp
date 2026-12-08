@@ -126,7 +126,7 @@ int main() {
         check(bytes_written == 0, "failed decode clears bytes_written");
         check(decoder.get_pending_bytes() == 0, "rejected call decodes nothing");
 
-        // The same packet retried with a one-frame buffer: the call fills it and holds the rest.
+        // Retry with one frame: the rest of the packet stays pending
         std::vector<uint8_t> grown(one_frame);
         result = decoder.decode(packets[0].data(), packets[0].size(), grown.data(), grown.size(),
                                 bytes_written);
@@ -137,7 +137,7 @@ int main() {
         check(decoder.get_pending_bytes() == FRAME_BYTES - one_frame,
               "the rest of the packet is pending");
 
-        // Drain it, one frame per call, ignoring input as documented.
+        // Drain one frame per call
         size_t drained = bytes_written;
         while (decoder.get_pending_bytes() > 0) {
             result = decoder.decode(nullptr, 0, grown.data(), grown.size(), bytes_written);
