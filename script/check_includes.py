@@ -70,7 +70,7 @@ EXCLUDE_SEGMENTS = {"build", ".pio", "managed_components", "cmake-build"}
 # cleaner can't compile them on the host (opus.h unresolved, esp_* symbols
 # undeclared), so they're excluded here -- the library's own ESP branches under
 # src/ are still checked via the esp pass. tests/qemu is the same case: an
-# ESP-IDF firmware app built by PlatformIO, not by the host compile DB.
+# ESP-IDF firmware app built by idf.py, not by the host compile DB.
 # tests/tools is excluded for a different reason -- measure_zerocopy.cpp is an
 # opt-in instrument that #errors unless MICRO_OGG_DEMUXER_DEBUG is defined and
 # calls debug-only APIs absent from a default build, so it cannot be compiled

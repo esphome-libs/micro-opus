@@ -26,12 +26,12 @@ concurrency:
 jobs:
   pre-commit:
     name: Pre-commit checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -39,7 +39,7 @@ jobs:
 
   lint:
     name: Static analysis
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,9 +50,9 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install clang-tidy
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-tidy-18
+        uses: ./.github/actions/apt-packages
+        with:
+          set: llvm
 
       - name: Run clang-tidy
         env:
@@ -61,7 +61,7 @@ jobs:
 
   include-check:
     name: Include check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,9 +72,9 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install clang-include-cleaner
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-tools-18
+        uses: ./.github/actions/apt-packages
+        with:
+          set: llvm
 
       - name: Run include check
         env:
@@ -83,10 +83,10 @@ jobs:
 
   cppcheck:
     name: Cppcheck
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
-      # Pin cppcheck and build it from source: ubuntu-latest's apt package lags
+      # Pin cppcheck and build it from source: Ubuntu's apt package lags
       # by several minor versions and produces different findings than the
       # version developers run locally (Homebrew). Bump deliberately, in step
       # with local installs. The build is cached, so only the first run per
@@ -123,14 +123,15 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # libopus is ~260 .c files rebuilt from scratch in every host job; ccache reuses objects across
-    # runs. Every ccache job restores its newest cache, but only pushes to main save one, so PR runs
-    # reuse main's objects without filling the repository's cache quota.
+    # runs. Only main saves (see the Save ccache step), so every PR restores main's newest entry
+    # instead of adding one entry per PR commit to the repository's cache quota.
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 300M
+      CCACHE_KEY_PREFIX: ccache-build-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,14 +141,16 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
+        uses: ./.github/actions/apt-packages
+        with:
+          set: ccache
 
       - name: Restore ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-build-${{ github.sha }}
-          restore-keys: ccache-build-
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
 
       - name: Configure CMake
         run: >
@@ -157,24 +160,28 @@ jobs:
 
       - name: Build
         run: |
-          ccache --zero-stats
+          ccache --zero-stats > /dev/null
           cmake --build build
           ccache --show-stats
+          # ccache refreshes an entry's timestamp on every hit, so this drops what the build no
+          # longer uses, keeping the saved entry from growing with each source change.
+          ccache --evict-older-than 1d
 
       - name: Save ccache
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-build-${{ github.sha }}
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
   test:
     name: Unit tests (${{ matrix.alloc_mode }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 300M
+      CCACHE_KEY_PREFIX: ccache-test-${{ matrix.alloc_mode }}-
     strategy:
       fail-fast: false
       matrix:
@@ -190,14 +197,16 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
+        uses: ./.github/actions/apt-packages
+        with:
+          set: ccache
 
       - name: Restore ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-test-${{ matrix.alloc_mode }}-${{ github.sha }}
-          restore-keys: ccache-test-${{ matrix.alloc_mode }}-
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
 
       - name: Configure CMake with sanitizers
         run: >
@@ -207,27 +216,29 @@ jobs:
 
       - name: Build
         run: |
-          ccache --zero-stats
+          ccache --zero-stats > /dev/null
           cmake --build build
           ccache --show-stats
+          ccache --evict-older-than 1d
 
       - name: Save ccache
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-test-${{ matrix.alloc_mode }}-${{ github.sha }}
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
       - name: Run unit tests
         run: ctest --test-dir build -L unit --output-on-failure
 
   conformance:
     name: opus_compare conformance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 300M
+      CCACHE_KEY_PREFIX: ccache-conformance-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -237,14 +248,16 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
+        uses: ./.github/actions/apt-packages
+        with:
+          set: ccache
 
       - name: Restore ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-conformance-${{ github.sha }}
-          restore-keys: ccache-conformance-
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
 
       # The RFC 8251 test vectors are static; cache them so we don't re-download every run. Keying on
       # the fetch script means the cache auto-invalidates if the vector URL ever changes.
@@ -267,16 +280,17 @@ jobs:
 
       - name: Build
         run: |
-          ccache --zero-stats
+          ccache --zero-stats > /dev/null
           cmake --build build
           ccache --show-stats
+          ccache --evict-older-than 1d
 
       - name: Save ccache
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-conformance-${{ github.sha }}
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
       # Decode the official vectors with our decoder and validate each against its reference
       # decode with opus_compare. Run without sanitizers: opus_compare's FFT analysis over the long
@@ -289,7 +303,7 @@ jobs:
   # changes skip it. A job skipped via `if:` reports "skipped", which branch protection treats as passing.
   changes:
     name: Detect on-target changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       target: ${{ steps.filter.outputs.target }}
@@ -333,46 +347,81 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'ci-run-qemu')
     uses: ./.github/workflows/qemu-conformance.yml
 
-  platformio:
-    name: PlatformIO Build
-    runs-on: ubuntu-latest
+  # The ESP32 apps in examples/, built as their READMEs build them: one build directory per
+  # target with its sdkconfig inside (ESP-IDF adds the target's sdkconfig.defaults.<target>).
+  # One job per build, so the builds run in parallel.
+  #
+  # These builds are also the pinned ESP-IDF gate for the micro-opus component's first-party
+  # wrapper warnings: -DENABLE_WERROR=ON turns them into errors here, the only place the ESP-only
+  # code paths compile with the full ESP-IDF app (the host -Werror build never sees them).
+  esp-idf:
+    name: ESP-IDF Build (${{ matrix.example }}, ${{ matrix.build }})
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
+    # Keep the version in the ccache key below in step with this image.
+    container: espressif/idf:v5.5.6
     strategy:
+      fail-fast: false
       matrix:
-        example: [decode_benchmark, encode_benchmark]
+        include:
+          - { example: decode_benchmark, build: esp32 }
+          - { example: decode_benchmark, build: esp32s3 }
+          - { example: encode_benchmark, build: esp32s3 }
+    env:
+      CCACHE_REL_DIR: .ccache
+      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-${{ matrix.example }}-${{ matrix.build }}-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
 
-      - name: Initialize library submodules
-        run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
+      - name: Initialize component submodules
+        run: |
+          # The container runs as root over a checkout owned by the runner user; without this, git
+          # refuses the checkout (and ESP-IDF's git describe) as a dubious-ownership error.
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      # ESP-IDF compiles through ccache when it is on PATH, as it is in this image, but each job
+      # starts with an empty one. Almost every object is ESP-IDF's own and the same on every run.
+      # Only main saves (below), so every PR restores main's newest entry, as with the apt cache.
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: '3.12'
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
 
-      - name: Cache PlatformIO
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Build ${{ matrix.example }} (${{ matrix.build }})
+        shell: bash
+        env:
+          EXAMPLE: ${{ matrix.example }}
+          BUILD: ${{ matrix.build }}
+        run: |
+          export CCACHE_DIR="${PWD}/${CCACHE_REL_DIR}"
+          . "$IDF_PATH/export.sh"
+          ccache --zero-stats > /dev/null
+          cd "examples/$EXAMPLE"
+          idf.py -B "build/$BUILD" -DSDKCONFIG="build/$BUILD/sdkconfig" -DENABLE_WERROR=ON \
+            set-target "$BUILD" build
+          ccache --show-stats
+          # ccache refreshes an entry's timestamp on every hit, so this drops what the build no
+          # longer uses, keeping the saved entry from growing with each ESP-IDF or source change.
+          ccache --evict-older-than 1d
+
+      - name: Save ccache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.platformio
-            examples/${{ matrix.example }}/.pio
-          key: pio-${{ matrix.example }}-${{ hashFiles(format('examples/{0}/platformio.ini', matrix.example)) }}
-          restore-keys: |
-            pio-${{ matrix.example }}-
-
-      - name: Install PlatformIO
-        run: pip install platformio
-
-      - name: Build ${{ matrix.example }}
-        run: pio run -d examples/${{ matrix.example }}
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
   # Single aggregating status for branch protection: require only "CI success" instead of every job.
   # always() so it reports even when a job fails or the conditional cross-qemu job is skipped; skipped
   # dependencies are treated as passing (only failure/cancelled blocks). Every run of this workflow
   # runs the full suite (there is no label-only trigger; see qemu-label.yml), so a newer "CI success"
-  # on a commit can't come from a run that skipped the jobs an older one failed.
+  # on a commit can't come from a run that skipped the jobs an older one failed. New jobs added above
+  # are covered once listed under needs.
   ci-success:
     name: CI success
     if: always()
@@ -386,8 +435,8 @@ jobs:
       - conformance
       - changes
       - cross-qemu
-      - platformio
-    runs-on: ubuntu-latest
+      - esp-idf
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Fail if any required job failed or was cancelled

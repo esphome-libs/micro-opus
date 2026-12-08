@@ -34,8 +34,13 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "micro_opus/ogg_opus_decoder.h"
+#include "sdkconfig.h"
+// script/cppcheck.sh passes -D__CPPCHECK__ so cppcheck skips the ~3 MB of embedded audio arrays,
+// which took most of every run to tokenize; the analysis needs only their names.
+#ifndef __CPPCHECK__
 #include "test_audio_music.h"
 #include "test_audio_speech.h"
+#endif
 
 #include <cinttypes>
 #include <cmath>
@@ -45,8 +50,15 @@
 
 static const char* const TAG = "DECODE_BENCH";
 
+// The plain ESP32 cannot sustain more than one concurrent Opus stream, and its default
+// NONTHREADSAFE_PSEUDOSTACK is only safe with one task, so it stops at one. Define
+// DECODE_BENCH_MAX_CONCURRENT_TASKS at build time to override.
 #ifndef DECODE_BENCH_MAX_CONCURRENT_TASKS
+#if CONFIG_IDF_TARGET_ESP32
+#define DECODE_BENCH_MAX_CONCURRENT_TASKS 1
+#else
 #define DECODE_BENCH_MAX_CONCURRENT_TASKS 4
+#endif
 #endif
 
 static const int MAX_CONCURRENT_TASKS = DECODE_BENCH_MAX_CONCURRENT_TASKS;
@@ -356,8 +368,11 @@ extern "C" void app_main(void) {
             const AudioConfig* config = &AUDIO_CONFIGS[audio_idx];
             ESP_LOGI(TAG, "%s (%s):", config->name, config->codec);
             for (int i = 0; i < MAX_CONCURRENT_TASKS; i++) {
-                ESP_LOGI(TAG, "  %d task%s  %6" PRId64 " ms", i + 1,
-                         i == 0 ? ": " : "s:", times[audio_idx][i] / 1000);
+                // Always true only when the cap is 1 (the plain ESP32's default)
+                // cppcheck-suppress knownConditionTrueFalse
+                const char* plural = (i == 0) ? ": " : "s:";
+                ESP_LOGI(TAG, "  %d task%s  %6" PRId64 " ms", i + 1, plural,
+                         times[audio_idx][i] / 1000);
             }
         }
         ESP_LOGI(TAG, "All decodes successful: %s", all_success ? "YES" : "NO");

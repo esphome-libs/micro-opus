@@ -15,12 +15,12 @@ permissions:
 jobs:
   cross-qemu:
     name: Xtensa QEMU conformance (${{ matrix.variant }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
-    # esp-idf version matches the PlatformIO framework (esp-idf v5.4.x) so the
-    # xtensa-gcc codegen is the same as the local run. Xtensa emulation is
-    # native-speed on the amd64 runner.
-    container: espressif/idf:v5.4.1
+    # Same ESP-IDF image as ci.yml's esp-idf job, so the QEMU run validates the xtensa-gcc codegen
+    # the example builds use. Keep the version in the ccache key below in step with this image.
+    # Xtensa emulation is native-speed on the amd64 runner.
+    container: espressif/idf:v5.5.6
     # Float is the ESP32-S3 default; fixed layers sdkconfig.fixed.defaults to
     # exercise the fixed-point decode path and fixed_lx7.h. Separate runners so
     # the two QEMU runs go in parallel.
@@ -32,6 +32,11 @@ jobs:
             sdkconfig_defaults: sdkconfig.defaults
           - variant: fixed
             sdkconfig_defaults: sdkconfig.defaults;sdkconfig.fixed.defaults
+    env:
+      # Relative to the workspace, so the cache action and the build agree on it: inside a job
+      # container, github.workspace names the host's path rather than the container's.
+      CCACHE_REL_DIR: .ccache
+      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-qemu-${{ matrix.variant }}-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +44,8 @@ jobs:
 
       - name: Initialize component submodules
         run: |
+          # The container runs as root over a checkout owned by the runner user; without this, git
+          # refuses the checkout (and ESP-IDF's git describe) as a dubious-ownership error.
           git config --global --add safe.directory '*'
           git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
@@ -56,32 +63,59 @@ jobs:
         if: steps.cache-vectors.outputs.cache-hit != 'true'
         run: tests/fetch_vectors.sh
 
+      # ESP-IDF compiles through ccache when it is on PATH, as it is in this image, but each job
+      # starts with an empty one. Only main saves (below), so every PR restores main's newest entry.
+      # In a called workflow github.event_name and github.ref are the caller's, so only ci.yml's runs
+      # on pushes to main save; qemu-label.yml's runs (pull_request events) only restore.
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
+
       - name: Install QEMU (xtensa)
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
           python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
 
+      # The same idf.py command tests/qemu/run-qemu.sh runs locally, into the build directory it
+      # runs from below.
       - name: Build conformance firmware (idf.py, esp32s3)
         shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SDKCONFIG_DEFAULTS: ${{ matrix.sdkconfig_defaults }}
         run: |
+          export CCACHE_DIR="${PWD}/${CCACHE_REL_DIR}"
           . "$IDF_PATH/export.sh"
-          idf.py -C tests/qemu \
-            -DSDKCONFIG_DEFAULTS="${{ matrix.sdkconfig_defaults }}" \
-            set-target esp32s3 build
+          ccache --zero-stats > /dev/null
+          # SDKCONFIG is absolute: CMake resolves a relative one against the project (tests/qemu).
+          build_dir="${PWD}/tests/qemu/build/${VARIANT}"
+          idf.py -C tests/qemu -B "$build_dir" -DSDKCONFIG="$build_dir/sdkconfig" \
+            -DSDKCONFIG_DEFAULTS="$SDKCONFIG_DEFAULTS" set-target esp32s3 build
+          ccache --show-stats
+          # ccache refreshes an entry's timestamp on every hit, so this drops what the build no
+          # longer uses, keeping the saved entry from growing with each ESP-IDF or source change.
+          ccache --evict-older-than 1d
 
+      - name: Save ccache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+
+      # The local driver, so CI exercises it too: it runs the image under QEMU and compares the
+      # decoded PCM on the host with opus_compare.
       - name: Decode vectors under QEMU and compare on host
         shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
           . "$IDF_PATH/export.sh"
           QEMU_XTENSA="$(command -v qemu-system-xtensa)"
           [ -n "$QEMU_XTENSA" ] || { echo "qemu-system-xtensa not found on PATH after install"; exit 1; }
           export QEMU_XTENSA
-          cc -O2 -o /tmp/opus_compare lib/opus/src/opus_compare.c -lm
-          tests/qemu/run-image.sh \
-            tests/qemu/build/bootloader/bootloader.bin \
-            tests/qemu/build/partition_table/partition-table.bin \
-            tests/qemu/build/qemu_opus_test.bin \
-            /tmp/qemu.log \
-            --timeout 900
-          tests/qemu/compare.sh /tmp/qemu.log /tmp/opus_compare tests/vectors /tmp
+          tests/qemu/run-qemu.sh --variant "$VARIANT" --no-build --timeout 900

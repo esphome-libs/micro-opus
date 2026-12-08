@@ -31,11 +31,13 @@ tests/                   # Host CTest suite (unit + opus_compare conformance)
 
 ### ESP-IDF
 
+The ESP32 apps in `examples/` build with `idf.py` (CI: ESP-IDF v5.5), one build directory per target with its `sdkconfig` inside. ESP-IDF names a component after its directory, so the checkout must be named `micro-opus`.
+
 ```bash
-cd examples/decode_benchmark
-idf.py set-target esp32s3
-idf.py build
-idf.py menuconfig  # Component config → Opus Audio Codec
+cd examples/decode_benchmark                # or encode_benchmark (ESP32-S3 only)
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig set-target esp32s3 build   # configure + build (also esp32)
+idf.py -B build/esp32s3 -p /dev/ttyUSB0 flash monitor                                  # flash and watch benchmark output
+idf.py -B build/esp32s3 menuconfig                                                     # Component config → Opus Audio Codec
 ```
 
 ### Host (macOS/Linux)
@@ -93,9 +95,14 @@ cmake -B tests/build-asan -DENABLE_SANITIZERS=ON tests
 cmake --build tests/build-asan
 ctest --test-dir tests/build-asan -L unit --output-on-failure
 
+# On-target Xtensa conformance under QEMU (needs ESP-IDF and Espressif's qemu-system-xtensa)
+tests/qemu/run-qemu.sh                  # float build
+tests/qemu/run-qemu.sh --variant fixed  # fixed-point build
+
 # ESP32 benchmark
 cd examples/decode_benchmark
-idf.py build flash monitor
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig set-target esp32s3 build
+idf.py -B build/esp32s3 -p /dev/ttyUSB0 flash monitor
 ```
 
 ### Updating opus submodule

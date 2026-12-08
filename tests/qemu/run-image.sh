@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Assemble a 16MB esp32s3 flash image from its three bins and run it under native
-# qemu-system-xtensa, capturing the serial output to a log file. Build-system-
-# agnostic: the local PlatformIO path (run-qemu.sh) and the CI idf.py path both
-# call this with their own bin layout.
+# qemu-system-xtensa, capturing the serial output to a log file. Both the local
+# driver (run-qemu.sh) and CI call this with their own build directory's bins.
 #
 # The firmware emits on two UARTs: UART0 carries the console/markers (captured to
 # <out.log>) and UART1 carries the raw interleaved-int16 PCM, which we route to a

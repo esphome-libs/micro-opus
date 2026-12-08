@@ -6,7 +6,7 @@
 set(VECTORS_DATA "${CMAKE_CURRENT_BINARY_DIR}/vectors_data.c")
 set(VECTORS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../vectors")
 
-# IDF sets PYTHON; fall back to a plain python3 for stray PlatformIO setups.
+# IDF sets PYTHON; fall back to a plain python3 if it is unset.
 set(EMBED_PYTHON "${PYTHON}")
 if(NOT EMBED_PYTHON)
     set(EMBED_PYTHON "python3")

@@ -27,3 +27,9 @@ CONFIG_OPUS_THREADSAFE_PSEUDOSTACK=y
 
 # Use fixed-point (faster than floating-point for encoding on ESP32-S3)
 CONFIG_OPUS_FLOATING_POINT=n
+
+# 8 MB flash, QIO at 80 MHz, as the PlatformIO board this example used to build for set it
+# (ESP-IDF's defaults are 2 MB and DIO)
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y

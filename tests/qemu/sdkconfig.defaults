@@ -1,4 +1,4 @@
-# Test-firmware defaults, shared by the PlatformIO (local) and idf.py (CI) builds.
+# Test-firmware defaults, shared by the local (run-qemu.sh) and CI idf.py builds.
 #
 # Target is esp32s3, where CONFIG_OPUS_ENABLE_XTENSA_OPTIMIZATIONS and
 # CONFIG_OPUS_FLOATING_POINT both default to y -- i.e. this firmware exercises

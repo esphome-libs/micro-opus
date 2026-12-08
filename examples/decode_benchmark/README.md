@@ -19,54 +19,41 @@ Supported targets: **ESP32-S3** (with octal PSRAM) and plain **ESP32** (with qua
 
 ### Prerequisites
 
-- **PlatformIO** (recommended) OR ESP-IDF v5.0 or later
+- ESP-IDF (CI builds with v5.5)
 - ESP32-S3 board with octal PSRAM, or plain ESP32 board with quad PSRAM (e.g. WROVER)
 
-### Option 1: PlatformIO (Recommended)
+### Build and Flash
 
-PlatformIO provides a simplified build process with automatic dependency management.
-
-```bash
-cd examples/decode_benchmark
-
-# Build for ESP32-S3 (default/first env)
-pio run -e esp32-s3
-
-# Build for plain ESP32 (WROVER)
-pio run -e esp32
-
-# Upload and monitor
-pio run -e esp32-s3 -t upload -t monitor
-```
-
-Chip-specific sdkconfig defaults live in `sdkconfig.defaults.<target>` (e.g. octal PSRAM and S3 cache tuning for ESP32-S3, quad PSRAM for plain ESP32). Common settings live in `sdkconfig.defaults`.
-
-The PlatformIO configuration uses the parent microOpus repository as a component, so no additional setup is required.
-
-### Option 2: Native ESP-IDF
+The project takes the library from this repository through `EXTRA_COMPONENT_DIRS` in `CMakeLists.txt`. ESP-IDF names a component after its directory, so the repository checkout must be named micro-opus, the default git clone name. From this directory, with one build directory per target:
 
 ```bash
-cd examples/decode_benchmark
-idf.py set-target esp32s3   # or: idf.py set-target esp32
-idf.py build
-idf.py flash monitor
+# ESP32-S3 (for the plain ESP32, replace esp32s3 with esp32 throughout)
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig set-target esp32s3 build
+idf.py -B build/esp32s3 -p /dev/ttyUSB0 flash monitor
 ```
 
-`idf.py set-target` automatically picks up `sdkconfig.defaults.<target>` on top of `sdkconfig.defaults`.
+ESP-IDF adds the target's `sdkconfig.defaults.<target>` on its own (octal PSRAM, S3 cache tuning and 8 MB QIO flash for the ESP32-S3; quad PSRAM and 4 MB flash for the plain ESP32). Common settings live in `sdkconfig.defaults`. Each build keeps its `sdkconfig` in its build directory, so targets build side by side; after the first build, `-B` alone finds the right one.
 
 ### Configuration Options
 
-#### PlatformIO
+The default configuration is optimized for maximum performance. To customize, edit `sdkconfig.defaults` (all targets) or `sdkconfig.defaults.<target>`, then delete that target's `build/<target>/sdkconfig` so the next build picks up the change.
 
-The default configuration is optimized for maximum performance. To customize:
-
-1. Edit `sdkconfig.defaults` to change Opus-specific settings
-2. Use `pio run -t menuconfig` for full ESP-IDF configuration
-
-#### Native ESP-IDF
+The benchmark runs up to 4 concurrent tasks, or 1 on the plain ESP32 (whose default `NONTHREADSAFE_PSEUDOSTACK` is only safe with one task). To set a different cap, pass `DECODE_BENCH_MAX_CONCURRENT_TASKS` when configuring:
 
 ```bash
-idf.py menuconfig
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig -DDECODE_BENCH_MAX_CONCURRENT_TASKS=2 set-target esp32s3 build
+```
+
+The value stays in that build directory's CMake cache, so later builds there keep it. To return to the default, clear it (or delete the build directory):
+
+```bash
+idf.py -B build/esp32s3 -DDECODE_BENCH_MAX_CONCURRENT_TASKS= reconfigure
+```
+
+For the full ESP-IDF configuration:
+
+```bash
+idf.py -B build/esp32s3 menuconfig
 ```
 
 Navigate to **Component config → Opus Audio Codec** to adjust:
@@ -224,10 +211,10 @@ The included test audio uses public domain recordings. To regenerate or use diff
 curl -L -o source.flac "https://archive.org/download/MusopenCollectionAsFlac/..."
 
 # Extract 30 seconds and encode to Opus (high bitrate for CELT)
-ffmpeg -i source.flac -ss 60 -t 30 -c:a libopus -b:a 128k -vbr on src/test_audio.opus
+ffmpeg -i source.flac -ss 60 -t 30 -c:a libopus -b:a 128k -vbr on main/test_audio.opus
 
 # Convert to C header
-python3 convert_opus.py src/test_audio.opus src/test_audio_music.h \
+python3 convert_opus.py main/test_audio.opus main/test_audio_music.h \
     --name test_opus_music_data \
     --description "Audio description here"
 ```
@@ -239,15 +226,15 @@ python3 convert_opus.py src/test_audio.opus src/test_audio_music.h \
 curl -L -o speech.mp3 "https://archive.org/download/art_of_war_librivox/..."
 
 # Extract 30 seconds and encode to Opus (low bitrate mono for SILK)
-ffmpeg -i speech.mp3 -t 30 -c:a libopus -b:a 10k -ac 1 -ar 16000 -application voip src/test_audio_speech.opus
+ffmpeg -i speech.mp3 -t 30 -c:a libopus -b:a 10k -ac 1 -ar 16000 -application voip main/test_audio_speech.opus
 
 # Convert to C header
-python3 convert_opus.py src/test_audio_speech.opus src/test_audio_speech.h \
+python3 convert_opus.py main/test_audio_speech.opus main/test_audio_speech.h \
     --name test_opus_speech_data \
     --description "Audio description here"
 ```
 
-Keep clips ~30 seconds to fit in flash. For ESP-IDF builds, use `main/` instead of `src/`.
+Keep clips ~30 seconds to fit in flash.
 
 **Note**: To ensure SILK codec usage, encode speech at ≤12kbit/s with 16kHz sample rate. Higher bitrates may use Hybrid mode (SILK+CELT).
 

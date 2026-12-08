@@ -1,8 +1,8 @@
 # Plain ESP32 specific overrides.
 # Targets WROVER-style modules with quad PSRAM (e.g. ESP32-WROVER-E).
 
-# Quad PSRAM at 80 MHz. Requires flash configured in QIO mode.
-# Drop to 40M if using a flash that cannot run at 80MHz with PSRAM.
+# Quad PSRAM. ESP-IDF allows 80 MHz PSRAM only with 80 MHz flash, so with the 40 MHz flash below it
+# runs at 40 MHz.
 CONFIG_SPIRAM_MODE_QUAD=y
 CONFIG_SPIRAM_SPEED_80M=y
 
@@ -12,3 +12,7 @@ CONFIG_SPIRAM_CACHE_WORKAROUND=y
 
 # Opus configuration: use nonthreadsafe pseudostack for performance
 CONFIG_OPUS_NONTHREADSAFE_PSEUDOSTACK=y
+
+# 4 MB flash, as the PlatformIO board this example used to build for (ESP-WROVER-KIT) set it
+# (ESP-IDF's default is 2 MB). Flash stays at ESP-IDF's default 40 MHz DIO, as before.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
