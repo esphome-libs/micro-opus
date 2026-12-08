@@ -65,6 +65,11 @@ const size_t MAX_OPUS_PACKET_SIZE = 61440;  // Maximum per RFC 7845
 // This prevents memory exhaustion attacks
 const size_t MAX_OPUS_TAGS_SIZE = 125829120;
 
+// Scratch for output pulled from the Opus decoder only to be dropped by gapless end trimming. Any
+// size of at least one frame works; 256 bytes is 64 stereo frames, so a trimmed 120 ms packet tail
+// drains in at most 90 calls, once per stream.
+constexpr size_t DISCARD_SCRATCH_BYTES = 256;
+
 // RFC 7845 Section 5.2: Minimum OpusTags size
 // Must contain: magic(8) + vendor_length(4) + user_comment_count(4) = 16 bytes
 const size_t MIN_OPUS_TAGS_SIZE = 16;
@@ -568,6 +573,24 @@ OggOpusResult OggOpusDecoder::emit_audio(const uint8_t* packet_data, size_t pack
         }
     }
 
+    // What is left of the packet can be entirely outside its visible range: gapless end trimming
+    // leaves samples that are decoded only to be dropped, and the loop above stops without
+    // reaching them if the caller's buffer fills exactly at the end of the range. Drop them now
+    // rather than on a later call, so packet_in_flight_ agrees with get_pending_samples() and a
+    // caller's drain loop stops where the documentation says it does. The samples go through a
+    // small scratch buffer because the caller's buffer is full of audio it has not seen yet.
+    if (window_pos_ >= window_hi_) {
+        uint8_t discard[DISCARD_SCRATCH_BYTES];
+        while (packet_decoder_->get_pending_bytes() > 0) {
+            size_t discarded_bytes = 0;
+            OpusPacketResult packet_result =
+                packet_decoder_->decode(nullptr, 0, discard, sizeof(discard), discarded_bytes);
+            if (packet_result != OPUS_PACKET_DECODER_SUCCESS || discarded_bytes == 0) {
+                break;  // Leave it pending; the next call drains it as before
+            }
+        }
+    }
+
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
     samples_decoded = written / frame_bytes;
     return OGG_OPUS_OK;
@@ -712,6 +735,12 @@ bool OggOpusDecoder::is_initialized() const {
 OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uint8_t* output,
                                      size_t output_size, size_t& bytes_consumed,
                                      size_t& samples_decoded) {
+    // Clear both outputs before any early return, so a caller that reuses its counters across
+    // calls cannot mistake a stale value for this call's result (notably on the recoverable
+    // OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL, which consumes and outputs nothing).
+    bytes_consumed = 0;
+    samples_decoded = 0;
+
     // Validate input pointer. A null input is allowed only with no bytes, which is how a caller
     // drains the output still pending from the last packet after its input runs out.
     if (!input && input_len > 0) {
@@ -730,7 +759,6 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
 
     // Output still owed from the packet in flight goes out before any more input is read.
     if (packet_in_flight_) {
-        bytes_consumed = 0;
         return emit_audio(nullptr, 0, output, output_size, samples_decoded);
     }
 
@@ -799,9 +827,6 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
 
         ogg_demuxer_ = std::make_unique<micro_ogg::OggDemuxer>(ogg_config);
     }
-
-    bytes_consumed = 0;
-    samples_decoded = 0;
 
     // Stream through OpusTags using get_next_data() to avoid buffering
     if (state_ == STATE_EXPECT_OPUS_TAGS || state_ == STATE_STREAMING_OPUS_TAGS) {

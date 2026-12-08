@@ -306,11 +306,15 @@ public:
     /// unit.
     /// @note With a buffer smaller than one Opus frame, the decoder holds that frame's undelivered
     ///       samples internally; see get_pending_bytes() for the memory this costs.
-    /// @note In a floating-point build, libopus' optional soft clipper is applied per Opus frame
-    ///       rather than per packet whenever a packet is decoded frame by frame. For samples hot
-    ///       enough to engage it (decoded values beyond +/-1.0) the result can differ from a
-    ///       whole-packet decode by a few LSB at frame boundaries; non-clipping content is
-    ///       unaffected. Fixed-point builds are bit-exact either way.
+    /// @note Floating-point builds only, and only for multi-frame packets: libopus' soft clipper
+    ///       runs once per opus_decode() call and fits its curve to the peak it finds in that
+    ///       call's samples. A multi-frame packet decoded frame by frame is clipped per Opus frame
+    ///       rather than per packet, so where a clipped half-wave crosses a frame boundary each
+    ///       side is fitted to its own, smaller peak. Near such a peak the result can differ from a
+    ///       whole-packet decode by a large fraction of full scale (thousands of LSB), though the
+    ///       output stays continuous and within +/-1.0. Content that never exceeds +/-1.0 is
+    ///       unaffected, as are single-frame packets (one opus_decode() call either way) and
+    ///       fixed-point builds, which are bit-exact.
     MICRO_OPUS_NODISCARD OpusPacketResult decode(const uint8_t* input, size_t input_len,
                                                  uint8_t* output, size_t output_size_bytes,
                                                  size_t& bytes_written);

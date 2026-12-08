@@ -446,6 +446,68 @@ void test_below_one_frame() {
     }
     check(ogg_result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL,
           "OggOpusDecoder rejects a sub-frame buffer once decoding begins");
+
+    // The rejection must clear both counters: a caller that reuses them across calls would
+    // otherwise advance its input by a stale bytes_consumed.
+    consumed = 777;
+    samples = 777;
+    ogg_result = ogg.decode(stream.data() + pos, stream.size() - pos, out.data(), out.size(),
+                            consumed, samples);
+    check(ogg_result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL,
+          "OggOpusDecoder keeps rejecting the sub-frame buffer");
+    check(consumed == 0, "rejected decode clears bytes_consumed");
+    check(samples == 0, "rejected decode clears samples_decoded");
+}
+
+// When the caller's buffer fills exactly where gapless end trimming starts, the rest of the last
+// packet is decoded only to be dropped. That must not keep the decoder "in flight": once
+// get_pending_samples() reports 0 the stream is finished, so the next call has to reach the
+// end-of-stream guard rather than return another empty success.
+void test_trim_ends_at_buffer_boundary() {
+    std::printf("End trimming that ends exactly at a buffer boundary\n");
+    constexpr uint64_t END_TRIM = 500;  // The last packet keeps 960 - 500 = 460 samples
+    constexpr size_t KEPT = static_cast<size_t>(FRAME_SAMPLES) - END_TRIM;
+    std::vector<std::vector<uint8_t>> frames = encode_frames(4);
+    if (frames.empty()) {
+        return;
+    }
+    std::vector<uint8_t> stream = build_ogg_stream(frames, FRAME_SAMPLES, END_TRIM);
+
+    micro_opus::OggOpusDecoder decoder;
+    std::vector<uint8_t> out(KEPT * CHANNELS * sizeof(int16_t));  // Exactly the kept samples
+    size_t pos = 0;
+    size_t total = 0;
+    size_t iterations = 0;
+    while (pos < stream.size() || decoder.get_pending_samples() > 0) {
+        if (++iterations > MAX_ITERATIONS) {
+            check(false, "trim-boundary decode terminates");
+            return;
+        }
+        size_t consumed = 0;
+        size_t samples = 0;
+        const size_t available = stream.size() - pos;
+        auto result = decoder.decode(available > 0 ? stream.data() + pos : nullptr, available,
+                                     out.data(), out.size(), consumed, samples);
+        if (result != micro_opus::OGG_OPUS_OK) {
+            check(false, "trim-boundary decode succeeds");
+            return;
+        }
+        pos += consumed;
+        total += samples;
+        if (consumed == 0 && samples == 0) {
+            check(false, "trim-boundary decode makes progress while output is pending");
+            return;
+        }
+    }
+    check(total == frames.size() * static_cast<size_t>(FRAME_SAMPLES) - PRE_SKIP - END_TRIM,
+          "trim-boundary decode outputs every kept sample");
+
+    size_t consumed = 99;
+    size_t samples = 99;
+    auto result = decoder.decode(nullptr, 0, out.data(), out.size(), consumed, samples);
+    check(result == micro_opus::OGG_OPUS_INPUT_INVALID,
+          "the call after the stream drains reaches the end-of-stream guard");
+    check(consumed == 0 && samples == 0, "the end-of-stream rejection outputs nothing");
 }
 
 // A corrupt packet is rejected the same way whatever the output buffer size, and leaves the
@@ -497,6 +559,7 @@ int main() {
 
     test_conceal_partial();
     test_below_one_frame();
+    test_trim_ends_at_buffer_boundary();
     test_corrupt_packet();
 
     if (g_failures > 0) {

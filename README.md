@@ -194,7 +194,7 @@ Two internal buffers back the pending output, both allocated lazily and only on 
 
 **Exception: multistream.** A stream whose `OpusHead` uses channel mapping family 1 (more than two channels) decodes through libopus' multistream API, which frames each stream's packet self-delimited inside the Ogg packet and cannot be split on frame boundaries through the public API. Those streams still need an output buffer of `get_required_output_buffer_size()` bytes, and never leave anything pending.
 
-In floating-point builds, libopus' optional soft clipper is applied per Opus frame rather than per packet whenever a packet is decoded frame by frame. For samples hot enough to engage it (decoded values beyond ±1.0) the result can differ from a whole-packet decode by a few LSB at frame boundaries; non-clipping content is unaffected. Fixed-point builds are bit-exact either way.
+**Floating-point builds: soft clipping of multi-frame packets.** libopus' soft clipper runs once per `opus_decode()` call and fits its curve to the peak it finds in that call's samples. A multi-frame packet decoded frame by frame is therefore clipped per Opus frame rather than per packet, so where a clipped half-wave crosses a frame boundary each side is fitted to its own, smaller peak. Near such a peak the result can differ from a whole-packet decode by a large fraction of full scale (thousands of LSB), though the output stays continuous and within ±1.0. Content that never exceeds ±1.0 is unaffected, and so are single-frame packets, which most encoders produce (one `opus_decode()` call either way), and fixed-point builds, which are bit-exact.
 
 ## Memory Usage
 
