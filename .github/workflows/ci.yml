@@ -233,11 +233,12 @@ jobs:
 
   partial-output:
     name: Partial output (${{ matrix.name }})
-    if: github.event.action != 'labeled'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 300M
+      CCACHE_KEY_PREFIX: ccache-partial-
     strategy:
       fail-fast: false
       matrix:
@@ -257,21 +258,39 @@ jobs:
         run: git submodule update --init --depth 1 lib/opus lib/micro-ogg-demuxer
 
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
-
-      - name: Cache ccache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/apt-packages
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-partial-${{ github.sha }}
-          restore-keys: ccache-partial-
+          set: ccache
 
-      - name: Build opus_to_wav with sanitizers
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
+
+      - name: Configure CMake with sanitizers
         run: >
           cmake -B build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           host_examples/opus_to_wav
-          && cmake --build build
+
+      - name: Build
+        run: |
+          ccache --zero-stats > /dev/null
+          cmake --build build
+          ccache --show-stats
+          ccache --evict-older-than 1d
+
+      # Both matrix entries build the same binary, so one save is enough
+      - name: Save ccache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          strategy.job-index == 0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
       - name: Compare small-buffer decodes with whole-buffer decodes
         env:
