@@ -11,9 +11,14 @@ build/
 # Local marker recording which internal conventions version is used for this project.
 .conventions-version
 
-# ESP-IDF specific
+# ESP-IDF specific: sdkconfig files are generated at build time (any directory,
+# any target/variant suffix). Keep only the hand-written inputs.
 sdkconfig
-sdkconfig.old
+sdkconfig.*
+!sdkconfig.defaults*
+!sdkconfig.*.defaults
+!tests/tools/pseudostack/esp/sdkconfig.fixed
+!tests/tools/pseudostack/esp/sdkconfig.float
 *.bin
 *.elf
 *.map
@@ -104,16 +109,12 @@ managed_components/
 
 # Example build files
 examples/*/build/
-examples/*/sdkconfig
-examples/*/sdkconfig.old
 
 # PlatformIO build output
 .pio/
 
 # QEMU conformance firmware build artifacts (tests/qemu)
 tests/qemu/build/
-tests/qemu/sdkconfig
-tests/qemu/sdkconfig.old
 # Embedded test vectors: generated from tests/vectors/*.bit at configure time
 # into the build dir (main/CMakeLists.txt). A copy in the source tree is stale.
 tests/qemu/vectors_data.c
