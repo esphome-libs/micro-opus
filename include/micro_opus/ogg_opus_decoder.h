@@ -342,9 +342,10 @@ public:
     size_t get_required_output_buffer_size() const;
 
     /**
-     * @brief Check if the OpusHead header has been parsed
+     * @brief Check if the stream headers have been parsed
      *
-     * @return true if header is parsed and decoder is initialized
+     * @return true once OpusHead and OpusTags are parsed; audio decoding (and, for
+     *         multistream, the decoder state allocation) begins on the next decode()
      */
     bool is_initialized() const;
 

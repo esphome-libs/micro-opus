@@ -16,7 +16,10 @@
 // decoder-state allocation: decode() returns OGG_OPUS_ALLOCATION_FAILED without consuming input,
 // the next call retries, and the decoded PCM matches a decoder that never failed. Allocation
 // failures are injected with the MICRO_OPUS_TEST_HOOKS hook (src/test_hooks.h), which only the
-// host test build compiles in.
+// host test build compiles in. This holds after reset() too, including when the decoder last
+// decoded a mono/stereo stream and so kept that backend. A setup libopus rejects outright (an
+// unsupported sample rate) must instead fail as OGG_OPUS_INPUT_INVALID, so a retrying caller can't
+// spin.
 
 #include "micro_opus/ogg_opus_decoder.h"
 #include "ogg_mux.h"
@@ -26,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -43,6 +47,7 @@ constexpr uint64_t END_TRIM = 500;  // Samples the EOS granule position trims of
 constexpr double PI = 3.14159265358979323846;  // M_PI is not standard C++
 
 using micro_opus_test::make_ogg_page;
+using micro_opus_test::make_opus_head_family0;
 using micro_opus_test::make_opus_head_family1;
 using micro_opus_test::make_opus_tags;
 using micro_opus_test::OGG_FLAG_BOS;
@@ -94,6 +99,66 @@ std::vector<uint8_t> make_multistream_stream() {
     }
     opus_multistream_encoder_destroy(enc);
     return stream;
+}
+
+// Build a short family-0 stereo Ogg Opus stream (a tone), one packet per page. Returns empty on
+// failure.
+std::vector<uint8_t> make_stereo_stream() {
+    int err = 0;
+    OpusEncoder* enc = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &err);
+    if (enc == nullptr || err != OPUS_OK) {
+        return {};
+    }
+    std::vector<uint8_t> stream;
+    auto append = [&stream](const std::vector<uint8_t>& page) {
+        stream.insert(stream.end(), page.begin(), page.end());
+    };
+    append(make_ogg_page(OGG_FLAG_BOS, 0, SERIAL_NUMBER, 0, make_opus_head_family0(2, PRE_SKIP)));
+    append(make_ogg_page(0x00, 0, SERIAL_NUMBER, 1, make_opus_tags()));
+
+    std::vector<int16_t> pcm(static_cast<size_t>(FRAME_SIZE) * 2);
+    std::vector<uint8_t> packet(4000);
+    constexpr int STEREO_PACKETS = 4;
+    for (int p = 0; p < STEREO_PACKETS; ++p) {
+        for (int i = 0; i < FRAME_SIZE; ++i) {
+            const double t = static_cast<double>(p * FRAME_SIZE + i) / 48000.0;
+            const auto sample = static_cast<int16_t>(8000.0 * std::sin(2.0 * PI * 550.0 * t));
+            pcm[static_cast<size_t>(i) * 2] = sample;
+            pcm[static_cast<size_t>(i) * 2 + 1] = sample;
+        }
+        const int bytes = opus_encode(enc, pcm.data(), FRAME_SIZE, packet.data(),
+                                      static_cast<opus_int32>(packet.size()));
+        if (bytes < 0) {
+            opus_encoder_destroy(enc);
+            return {};
+        }
+        const bool last = (p == STEREO_PACKETS - 1);
+        append(make_ogg_page(last ? OGG_FLAG_EOS : 0x00, static_cast<uint64_t>(p + 1) * FRAME_SIZE,
+                             SERIAL_NUMBER, static_cast<uint32_t>(p + 2),
+                             std::vector<uint8_t>(packet.begin(), packet.begin() + bytes)));
+    }
+    opus_encoder_destroy(enc);
+    return stream;
+}
+
+// Decode a whole stream with no failures injected; true if every call succeeded and it produced
+// audio.
+bool decode_cleanly(micro_opus::OggOpusDecoder& decoder, const std::vector<uint8_t>& stream) {
+    std::vector<int16_t> out(static_cast<size_t>(FRAME_SIZE) * NUM_CHANNELS);
+    size_t pos = 0;
+    size_t total = 0;
+    for (int guard = 0; guard < 10000 && pos < stream.size(); ++guard) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        if (decoder.decode(stream.data() + pos, stream.size() - pos,
+                           reinterpret_cast<uint8_t*>(out.data()), out.size() * sizeof(int16_t),
+                           consumed, samples) != micro_opus::OGG_OPUS_OK) {
+            return false;
+        }
+        pos += consumed;
+        total += samples;
+    }
+    return pos == stream.size() && total > 0;
 }
 
 struct DecodeRun {
@@ -154,6 +219,37 @@ DecodeRun decode_stream(micro_opus::OggOpusDecoder& decoder, const std::vector<u
     }
     micro_opus::test_hooks::fail_multistream_allocations = 0;
     return run;
+}
+
+// Feed the whole stream to a decoder whose multistream setup libopus rejects. Retrying as the docs
+// allow for OGG_OPUS_ALLOCATION_FAILED, it must end in OGG_OPUS_INPUT_INVALID, not spin.
+bool expect_rejected(const char* name, micro_opus::OggOpusDecoder& decoder,
+                     const std::vector<uint8_t>& stream) {
+    std::printf("%s: ", name);
+    std::vector<int16_t> out(static_cast<size_t>(FRAME_SIZE) * NUM_CHANNELS);
+    size_t pos = 0;
+    for (int call = 0; call < 1000; ++call) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        const micro_opus::OggOpusResult result = decoder.decode(
+            stream.data() + pos, stream.size() - pos, reinterpret_cast<uint8_t*>(out.data()),
+            out.size() * sizeof(int16_t), consumed, samples);
+        pos += consumed;
+        if (result == micro_opus::OGG_OPUS_INPUT_INVALID) {
+            std::printf("rejected with OGG_OPUS_INPUT_INVALID after %d call(s)\n", call + 1);
+            return true;
+        }
+        if (result != micro_opus::OGG_OPUS_OK && result != micro_opus::OGG_OPUS_ALLOCATION_FAILED) {
+            std::printf("\n  ERROR: decode() returned %d, want OGG_OPUS_INPUT_INVALID\n", result);
+            return false;
+        }
+        if (samples > 0 || pos >= stream.size()) {
+            std::printf("\n  ERROR: stream was decoded instead of rejected\n");
+            return false;
+        }
+    }
+    std::printf("\n  ERROR: still not rejected after 1000 calls (retry loop never ends)\n");
+    return false;
 }
 
 bool check(const char* name, const DecodeRun& run, int expected_failures,
@@ -219,6 +315,24 @@ int main() {
         decoder.reset();
         pass &= check("One failure after reset", decode_stream(decoder, stream, 64, 1), 1,
                       reference.pcm);
+    }
+
+    {
+        // libopus rejects multistream decoding at 44.1 kHz; that is not an allocation failure
+        micro_opus::OggOpusDecoder decoder(false, 44100);
+        pass &= expect_rejected("Unsupported sample rate", decoder, stream);
+    }
+    {
+        // reset() keeps the mono/stereo backend; the multistream stream after it must still set
+        // up (and retry) its own state rather than reuse the idle stereo one
+        const std::vector<uint8_t> stereo = make_stereo_stream();
+        micro_opus::OggOpusDecoder decoder;
+        const bool stereo_ok = !stereo.empty() && decode_cleanly(decoder, stereo);
+        std::printf("Stereo stream before reset: %s\n", stereo_ok ? "decoded" : "FAILED");
+        pass &= stereo_ok;
+        decoder.reset();
+        pass &= check("One failure after reset from stereo", decode_stream(decoder, stream, 64, 1),
+                      1, reference.pcm);
     }
 
     if (!pass) {
