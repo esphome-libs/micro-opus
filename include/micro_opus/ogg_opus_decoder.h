@@ -117,11 +117,15 @@ enum OggOpusResult : int8_t {
  *       OGG_OPUS_ALLOCATION_FAILED if memory allocation fails (PSRAM or internal
  *       RAM). The decoder leaves that resource uninitialized, and subsequent
  *       calls retry the allocation. A multistream state allocation failure
- *       consumes no input (bytes_consumed is 0), so the retry loses no audio; a
- *       mono/stereo one discards the first audio packet.
+ *       consumes no input (bytes_consumed is 0), so the retry loses no audio. A
+ *       mono/stereo one discards the audio packet that call read, so each failed
+ *       attempt loses another packet.
  *
- *       **Subsequent calls**: Once allocation succeeds, decode() will never
- *       return OGG_OPUS_ALLOCATION_FAILED again for that stream.
+ *       **Subsequent calls**: Once the decoder state is allocated, a multistream
+ *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
+ *       stream still can when a packet needs a buffer larger than any so far: a
+ *       packet holding more than one Opus frame, or one that doesn't fit the
+ *       output buffer. That packet, or what is left of it, is discarded too.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
