@@ -245,7 +245,7 @@ jobs:
         include:
           - name: whole and 37-byte input
             chunk_sizes: '4096,37'
-            output_frames: '1,7,100,959,960,961,2879,2881'
+            output_frames: '1,7,100,959,960,961,2879,2881,5759'
           - name: 1-byte input
             chunk_sizes: '1'
             output_frames: '1,961'

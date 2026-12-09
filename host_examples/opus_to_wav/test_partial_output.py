@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check opus_to_wav's small-output-buffer decodes against its whole-buffer decode.
 
-Decodes every .opus file with the default buffer, then with each --output-frames and
+Decodes every .opus file (tests/data by default) with the default buffer, then with each --output-frames and
 --chunk-size combination, and requires byte-identical WAV files. Files the decoder
 rejects cleanly are skipped; crashes, sanitizer reports, timeouts, or comparing
 nothing fail the run.
@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_DATA_DIRS = [HERE, os.path.join(HERE, "test_files")]
+DEFAULT_DATA_DIR = os.path.join(HERE, "..", "..", "tests", "data")
 SANITIZER_MARKERS = ("Sanitizer", "runtime error:")
 # opus_to_wav's own messages for an input it rejects
 CLEAN_REJECTIONS = ("Error: Decoding failed", "Error: No Opus stream found")
@@ -59,17 +59,15 @@ def main():
     parser.add_argument("--decoder", required=True, help="path to the opus_to_wav binary")
     parser.add_argument("--data-dir", action="append",
                         help="directory of .opus files (repeatable)")
-    # Sizes around 20 ms and 60 ms packets at 48 kHz
+    # Sizes around 20, 60 and 120 ms packets at 48 kHz
     parser.add_argument("--output-frames", type=int_list,
-                        default=[1, 7, 100, 959, 960, 961, 2879, 2881])
+                        default=[1, 7, 100, 959, 960, 961, 2879, 2881, 5759])
     parser.add_argument("--chunk-sizes", type=int_list, default=[4096, 37])
     parser.add_argument("--timeout", type=int, default=600, help="seconds per decode")
     args = parser.parse_args()
 
     files = []
-    for directory in args.data_dir or DEFAULT_DATA_DIRS:
-        if not os.path.isdir(directory):
-            continue
+    for directory in args.data_dir or [DEFAULT_DATA_DIR]:
         files += sorted(os.path.join(directory, f) for f in os.listdir(directory)
                         if f.endswith(".opus"))
     if not files:

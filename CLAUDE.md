@@ -24,6 +24,7 @@ tests/                   # Host CTest suite (unit + opus_compare conformance)
   qemu/                  # On-target (ESP32-S3 QEMU) conformance: validates Xtensa asm
   support/               # Shared test helpers (in-memory Ogg muxing)
   tools/                 # Measurement tools (opt-in)
+  data/                  # Small Ogg Opus fixtures (from generate_test_data.sh)
   fetch_vectors.sh       # Downloads the RFC 8251 test vectors
 ```
 

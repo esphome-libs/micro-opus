@@ -25,7 +25,7 @@ cmake --build .
 
 `--output-frames <n>` sets the output buffer to `n` frames instead of a whole packet;
 `--chunk-size <bytes>` sets how much input each round feeds. `test_partial_output.py` checks that
-every `.opus` file here decodes byte-identically across a range of both:
+the fixtures in `tests/data` decode byte-identically across a range of both:
 
 ```bash
 python3 test_partial_output.py --decoder build/opus_to_wav
