@@ -1,0 +1,20 @@
+# Long CPU-bound runs: no watchdogs
+CONFIG_ESP_TASK_WDT_EN=n
+CONFIG_ESP_TASK_WDT_INIT=n
+CONFIG_ESP_INT_WDT=n
+
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# The embedded speech and music clips need a bigger app partition
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Use PSRAM when the board has it, boot without it otherwise
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Large mallocs (libopus state, scratch PCM) go to PSRAM, leaving internal RAM for the probe
+CONFIG_SPIRAM_USE_MALLOC=y
+
+# Opus: the shipping default allocation mode; the probe supplies its own buffer
+CONFIG_OPUS_THREADSAFE_PSEUDOSTACK=y

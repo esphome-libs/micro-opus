@@ -98,3 +98,7 @@ cmake -B tests/build -DBUILD_MEASURE_TOOLS=ON tests
 cmake --build tests/build
 ./tests/build/measure_zerocopy <input.opus>
 ```
+
+[`tools/pseudostack/`](tools/pseudostack/README.md) measures how much pseudostack each encode and
+decode configuration uses, on the host and on ESP32 targets. It is a standalone CMake project (plus
+an ESP-IDF app), not part of this suite.
