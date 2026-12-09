@@ -191,8 +191,8 @@ public:
      *                 1 = mono, 2 = stereo. The Opus decoder handles mixing/duplication.
      *
      * @note This constructor is guaranteed not to fail. Resource allocation is
-     *       deferred to decode(), where any of the early calls can return
-     *       OGG_OPUS_ALLOCATION_FAILED if memory allocation fails.
+     *       deferred to decode(), which can return OGG_OPUS_ALLOCATION_FAILED if
+     *       memory allocation fails (see the class-level Lazy Allocation note).
      *
      * @note CRC Validation: When enabled, all Ogg pages are validated
      *       using CRC32 checksums as recommended by RFC 3533. Disabling CRC
@@ -236,20 +236,25 @@ public:
      * @return OggOpusResult result code
      *         - 0 (OGG_OPUS_OK): Success (check samples_decoded to see if you got samples)
      *         - Negative values: Error occurred
-     *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed (during stream
-     *             initialization: for multistream, on the first call after the headers;
-     *             for mono/stereo, on the first audio packet)
+     *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed: while setting
+     *             up the stream (multistream on the first call after the headers,
+     *             mono/stereo on the first audio packet), or for mono/stereo on a later
+     *             packet that needs a larger buffer. See the class-level Lazy
+     *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream
      *           - OGG_OPUS_DECODE_*: Opus decode errors (see OggOpusResult enum)
      *
-     * @note **Lazy Allocation**: The early decode() calls allocate internal
-     *       resources (~128KB total, preferring PSRAM on ESP32) as the stream is
-     *       parsed: the demuxer first, then the Opus decoder state once audio
-     *       decoding begins (deferred to the first audio packet for mono/stereo).
-     *       If an allocation fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves
-     *       that resource uninitialized; subsequent calls retry until it succeeds.
-     *       Advance the input by bytes_consumed before retrying, as after any call.
+     * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
+     *       total, preferring PSRAM on ESP32) as the stream is parsed: the demuxer
+     *       first, then the Opus decoder state once audio decoding begins
+     *       (deferred to the first audio packet for mono/stereo). For mono/stereo, a
+     *       later packet that needs a larger buffer allocates too. If an allocation
+     *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
+     *       uninitialized; subsequent calls retry until it succeeds (for
+     *       mono/stereo, the packet that call read is discarded; see the
+     *       class-level Lazy Allocation note). Advance the input by bytes_consumed
+     *       before retrying, as after any call.
      *
      * @note **Parameter Validation**: input may be null only when input_len is 0. The output
      *       pointer may be null during header parsing but not once decoding begins.
