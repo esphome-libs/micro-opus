@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         const long requested = std::strtol(argv[5], nullptr, 10);
-        if (requested < channels * 2) {
+        if (requested < static_cast<long>(channels) * 2) {
             std::fprintf(stderr, "--output-bytes must be at least one frame (%d bytes)\n",
                          channels * 2);
             return 2;

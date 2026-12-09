@@ -21,8 +21,12 @@
 #include "opus.h"
 
 #ifdef ESP_PLATFORM
+// ESP-IDF's newlib stdio.h wrapper uses #include_next, which -Wpedantic rejects
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
+#pragma GCC diagnostic pop
 #else
 #include <cstdlib>
 #endif

@@ -21,6 +21,7 @@
 #include "ogg_mux.h"
 #include "opus.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -208,6 +209,13 @@ std::vector<int16_t> decode_stream(const std::vector<uint8_t>& stream, size_t bu
     return pcm;
 }
 
+// Append `byte_count` bytes of decoded PCM from `out` to `pcm`
+void append_pcm(std::vector<int16_t>& pcm, const std::vector<uint8_t>& out, size_t byte_count) {
+    const int16_t* first = reinterpret_cast<const int16_t*>(out.data());
+    const size_t sample_count = byte_count / sizeof(int16_t);
+    pcm.insert(pcm.end(), first, first + sample_count);
+}
+
 bool same_pcm(const std::vector<int16_t>& a, const std::vector<int16_t>& b, const char* label) {
     if (a.size() != b.size()) {
         std::printf("  FAIL: %s produced %zu samples, expected %zu\n", label, b.size(), a.size());
@@ -227,7 +235,7 @@ bool same_pcm(const std::vector<int16_t>& a, const std::vector<int16_t>& b, cons
 
 // From one stereo frame (4 bytes) up, including non-whole-frame sizes and sizes around one 20 ms
 // Opus frame (3840 bytes)
-const size_t kBufferSizes[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 11524};
+const size_t BUFFER_SIZES[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 11524};
 
 void test_stream(const char* name, int group, uint64_t end_trim) {
     std::printf("%s\n", name);
@@ -253,7 +261,7 @@ void test_stream(const char* name, int group, uint64_t end_trim) {
     check(reference.size() == expected_samples * CHANNELS,
           "reference sample count matches pre-skip and end trimming");
 
-    for (size_t buffer_bytes : kBufferSizes) {
+    for (size_t buffer_bytes : BUFFER_SIZES) {
         char label[96];
         std::snprintf(label, sizeof(label), "%s with a %zu-byte output buffer", name, buffer_bytes);
         std::vector<int16_t> pcm = decode_stream(stream, buffer_bytes, 0, label);
@@ -293,12 +301,11 @@ void test_raw_packets(int group) {
                   "whole-packet decode succeeds");
             check(written == packet_bytes, "whole-packet decode fills the packet");
             check(decoder.get_pending_bytes() == 0, "whole-packet decode leaves nothing pending");
-            const int16_t* samples16 = reinterpret_cast<const int16_t*>(out.data());
-            reference.insert(reference.end(), samples16, samples16 + written / sizeof(int16_t));
+            append_pcm(reference, out, written);
         }
     }
 
-    for (size_t buffer_bytes : kBufferSizes) {
+    for (size_t buffer_bytes : BUFFER_SIZES) {
         micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
         std::vector<uint8_t> out(buffer_bytes);
         std::vector<int16_t> pcm;
@@ -310,8 +317,7 @@ void test_raw_packets(int group) {
                 check(false, "partial decode succeeds");
                 break;
             }
-            const int16_t* samples16 = reinterpret_cast<const int16_t*>(out.data());
-            pcm.insert(pcm.end(), samples16, samples16 + written / sizeof(int16_t));
+            append_pcm(pcm, out, written);
             size_t guard = 0;
             while (decoder.get_pending_bytes() > 0) {
                 if (++guard > MAX_ITERATIONS) {
@@ -323,7 +329,7 @@ void test_raw_packets(int group) {
                     check(false, "pending decode makes progress");
                     break;
                 }
-                pcm.insert(pcm.end(), samples16, samples16 + written / sizeof(int16_t));
+                append_pcm(pcm, out, written);
             }
         }
         char label[96];
@@ -353,8 +359,8 @@ void test_conceal_partial() {
         result = decoder.conceal_loss(out.data(), out.size(), FRAME_SAMPLES, written);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "whole-buffer conceal succeeds");
         check(written == frame_bytes, "conceal fills one frame");
-        const int16_t* samples16 = reinterpret_cast<const int16_t*>(out.data());
-        reference.assign(samples16, samples16 + written / sizeof(int16_t));
+        reference.clear();
+        append_pcm(reference, out, written);
     }
 
     micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
@@ -368,8 +374,7 @@ void test_conceal_partial() {
     std::vector<int16_t> pcm;
     result = decoder.conceal_loss(out.data(), out.size(), FRAME_SAMPLES, written);
     check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "partial conceal succeeds");
-    const int16_t* samples16 = reinterpret_cast<const int16_t*>(out.data());
-    pcm.insert(pcm.end(), samples16, samples16 + written / sizeof(int16_t));
+    append_pcm(pcm, out, written);
     size_t guard = 0;
     while (decoder.get_pending_bytes() > 0) {
         if (++guard > MAX_ITERATIONS) {
@@ -381,7 +386,7 @@ void test_conceal_partial() {
             check(false, "pending conceal output makes progress");
             break;
         }
-        pcm.insert(pcm.end(), samples16, samples16 + written / sizeof(int16_t));
+        append_pcm(pcm, out, written);
     }
     same_pcm(reference, pcm, "partial conceal_loss");
 
