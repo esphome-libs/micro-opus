@@ -23,4 +23,4 @@ endif()
 idf_component_register(
     SRCS "qemu_opus_test.cpp" "${VECTORS_DATA}"
     INCLUDE_DIRS "."
-    REQUIRES micro-opus esp_driver_uart)
+    REQUIRES micro-opus esp_driver_uart esp_partition)

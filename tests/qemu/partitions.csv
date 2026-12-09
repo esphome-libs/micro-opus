@@ -4,7 +4,12 @@
 # the app image (see embed_vectors.py), so the factory app partition is sized
 # far larger than a normal firmware. A 16 MB flash leaves generous headroom.
 #
+# "shard" holds which share of the decodes this image runs (see read_shard() in
+# main/qemu_opus_test.cpp). run-image.sh writes it at this offset, so keep the two
+# in step.
+#
 # Name,     Type, SubType, Offset,   Size
 nvs,        data, nvs,     0x9000,   0x6000
 phy_init,   data, phy,     0xf000,   0x1000
 factory,    app,  factory, 0x10000,  0xC00000
+shard,      data, 0x40,    0xC10000, 0x1000

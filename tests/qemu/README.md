@@ -18,8 +18,8 @@ compile time and the two paths use different assembly:
 
 - **`float`**: the S3 default (`CONFIG_OPUS_FLOATING_POINT=y`).
 - **`fixed`** (fixed-point): layers `sdkconfig.fixed.defaults` to set
-  `CONFIG_OPUS_FLOATING_POINT=n`. Same target and image, so `run-image.sh` and
-  `compare.sh` are unchanged.
+  `CONFIG_OPUS_FLOATING_POINT=n`. Same target and flash layout, so `run-image.sh`
+  and `compare.sh` work the same for both.
 
 Run both to cover both decode paths. CI runs them as a matrix.
 
@@ -39,7 +39,21 @@ build has no PSRAM. So the device decodes and the host compares.
 2. On the host (`compare.sh`): UART1 is routed to a file (`-serial file:`).
    `compare.sh` carves it into per-decode `.sw` files by the `@@END` byte counts,
    then runs a host build of `opus_compare` against the `.dec` references, using
-   the same stereo-or-mono accept logic as the host suite.
+   the same stereo-or-mono accept logic as the host suite. The comparisons run
+   in parallel, one per CPU.
+
+### Sharding
+
+Each QEMU process emulates the chip on one host thread, and the float build is
+slow under emulation: QEMU runs every Xtensa FP instruction as a softfloat
+helper call, so the float decode takes about 3x as long as the fixed one. So
+`run-qemu.sh` splits the 24 decodes across several QEMU processes started at
+once from the same image (`--shards N`, default one per CPU). `run-image.sh
+--shard I/N` writes the shard number into the image's small `shard` data
+partition (`partitions.csv`), and the firmware runs only its share, assigned
+in a snake order so every shard gets a mix of mono and stereo decodes. An
+image without a shard number runs all 24. `compare.sh` takes every shard's log
+and fails unless together they cover each decode exactly once.
 
 ## Running locally
 
@@ -59,6 +73,7 @@ tests/fetch_vectors.sh                     # once: vectors must exist before the
 tests/qemu/run-qemu.sh                     # float build, run under QEMU, compare
 tests/qemu/run-qemu.sh --variant fixed     # fixed-point build
 tests/qemu/run-qemu.sh --no-build --timeout 900
+tests/qemu/run-qemu.sh --shards 1          # one QEMU process running every decode
 ```
 
 Each variant builds in `build/<variant>/` with its own `sdkconfig`, and later runs
@@ -76,12 +91,12 @@ changes, and adding the `ci-run-qemu` label to a PR runs it once on demand
 | `main/qemu_opus_test.cpp` | Firmware: decode each embedded vector, raw PCM out UART1, markers out UART0 |
 | `main/embed_vectors.py` | Writes `vectors_data.c` from `tests/vectors/*.bit` at configure time |
 | `main/qemu_vectors.h` | Declares the embedded-vector table |
-| `partitions.csv` | 12 MB factory app partition to hold the embedded `.bit` inputs |
+| `partitions.csv` | 12 MB factory app partition to hold the embedded `.bit` inputs, and the `shard` partition |
 | `sdkconfig.defaults` | esp32s3, no PSRAM, 16 MB flash, perf optimization (float) |
 | `sdkconfig.fixed.defaults` | Fragment layered for the fixed-point variant (`CONFIG_OPUS_FLOATING_POINT=n`) |
-| `run-image.sh` | Assemble the flash image, run QEMU, capture UART0 to the log and UART1 to `<log>.pcm` |
-| `compare.sh` | Carve `<log>.pcm` by the `@@END` byte counts and run `opus_compare` against the references |
-| `run-qemu.sh` | Local driver: `idf.py` build, then `run-image.sh`, then `compare.sh` |
+| `run-image.sh` | Assemble the flash image (with an optional shard number), run QEMU, capture UART0 to the log and UART1 to `<log>.pcm` |
+| `compare.sh` | Carve each `<log>.pcm` by the `@@END` byte counts and run `opus_compare` against the references in parallel |
+| `run-qemu.sh` | Local driver: `idf.py` build, then one `run-image.sh` per shard in parallel, then `compare.sh` |
 
 ## Transfer channel
 

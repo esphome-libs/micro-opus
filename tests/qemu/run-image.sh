@@ -10,14 +10,20 @@
 # opus_compare. (Both scripts derive the .pcm path from the log path, so the CLI
 # signature is unchanged and CI needs no new argument.)
 #
-# Usage: run-image.sh <bootloader.bin> <partition-table.bin> <app.bin> <out.log> [--timeout N]
+# --shard I/N writes shard I of N into the image's "shard" partition, so the
+# firmware runs only that share of the decodes; run-qemu.sh starts one QEMU per
+# shard in parallel. Without it the partition stays erased and the firmware runs
+# every decode.
+#
+# Usage: run-image.sh <bootloader.bin> <partition-table.bin> <app.bin> <out.log>
+#                     [--timeout N] [--shard I/N]
 #
 # qemu-system-xtensa is found via $QEMU_XTENSA, then ~/.espressif/tools/, then PATH
 # (idf.py's export.sh puts the idf_tools-installed qemu on PATH).
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
-    echo "usage: run-image.sh <bootloader.bin> <partition-table.bin> <app.bin> <out.log> [--timeout N]" >&2
+    echo "usage: run-image.sh <bootloader.bin> <partition-table.bin> <app.bin> <out.log> [--timeout N] [--shard I/N]" >&2
     exit 2
 fi
 BOOTLOADER="$1"
@@ -27,15 +33,40 @@ OUTLOG="$4"
 shift 4
 
 TIMEOUT=600
+SHARD=""
 while [ "${1:-}" != "" ]; do
     case "$1" in
         --timeout)
             shift; [ "$#" -ge 1 ] || { echo "--timeout requires a value" >&2; exit 2; }
             TIMEOUT="$1" ;;
+        --shard)
+            shift; [ "$#" -ge 1 ] || { echo "--shard requires a value" >&2; exit 2; }
+            SHARD="$1" ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
     shift
 done
+
+SHARD_INDEX=""
+SHARD_COUNT=""
+if [ -n "$SHARD" ]; then
+    case "$SHARD" in
+        */*) ;;
+        *) echo "--shard expects I/N, got '$SHARD'" >&2; exit 2 ;;
+    esac
+    SHARD_INDEX="${SHARD%%/*}"
+    SHARD_COUNT="${SHARD#*/}"
+    # Each part on its own: an empty one would pass a check of the two together.
+    for part in "$SHARD_INDEX" "$SHARD_COUNT"; do
+        case "$part" in
+            ''|*[!0-9]*) echo "--shard expects I/N, got '$SHARD'" >&2; exit 2 ;;
+        esac
+    done
+    if [ "$SHARD_COUNT" -lt 1 ] || [ "$SHARD_COUNT" -gt 255 ] || [ "$SHARD_INDEX" -ge "$SHARD_COUNT" ]; then
+        echo "--shard I/N needs 0 <= I < N <= 255, got '$SHARD'" >&2
+        exit 2
+    fi
+fi
 
 QEMU="${QEMU_XTENSA:-}"
 if [ -z "$QEMU" ]; then
@@ -61,6 +92,12 @@ dd if=/dev/zero bs=1048576 count=16 2>/dev/null | LC_ALL=C tr '\000' '\377' > "$
 dd if="$BOOTLOADER" of="$FLASH" bs=4096 seek=0  conv=notrunc 2>/dev/null
 dd if="$PARTITIONS" of="$FLASH" bs=4096 seek=8  conv=notrunc 2>/dev/null
 dd if="$APP"        of="$FLASH" bs=4096 seek=16 conv=notrunc 2>/dev/null
+if [ -n "$SHARD" ]; then
+    # The "shard" partition at 0xC10000 (partitions.csv): "SHRD", index, count.
+    printf "SHRD\\$(printf '%03o' "$SHARD_INDEX")\\$(printf '%03o' "$SHARD_COUNT")" |
+        dd of="$FLASH" bs=4096 seek=$((0xC10000 / 4096)) conv=notrunc 2>/dev/null
+    echo "    shard $SHARD_INDEX of $SHARD_COUNT"
+fi
 
 PCM="${OUTLOG}.pcm"
 echo "==> Running under qemu-system-xtensa (timeout ${TIMEOUT}s)"
@@ -74,6 +111,7 @@ echo "    UART0 -> $OUTLOG   UART1 (raw PCM) -> $PCM"
 QPID=$!
 
 outcome="timeout"
+started=$SECONDS
 deadline=$((SECONDS + TIMEOUT))
 while [ "$SECONDS" -lt "$deadline" ]; do
     if grep -q "===OPUS_QEMU_DONE===" "$OUTLOG" 2>/dev/null; then outcome="done"; break; fi
@@ -89,5 +127,5 @@ if [ "$outcome" != "done" ]; then
     exit 1
 fi
 
-echo "==> Decode finished; log -> $OUTLOG, raw PCM -> $PCM ($(wc -c < "$PCM" 2>/dev/null || echo 0) bytes)"
+echo "==> Decode finished in $((SECONDS - started))s; log -> $OUTLOG, raw PCM -> $PCM ($(wc -c < "$PCM" 2>/dev/null || echo 0) bytes)"
 grep -E "^(vectors=|===OPUS_QEMU_DONE===|@@FAIL)" "$OUTLOG" || true
