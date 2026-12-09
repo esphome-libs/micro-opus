@@ -72,6 +72,9 @@ struct Case {
     // ms (it splits a packet that does not fit into Opus frames). 0: raw opus_decode() with a
     // buffer the size of the packet. Wrapper cases have no FEC (the wrapper has no FEC API).
     uint16_t dec_buf_x10;
+    // Encode or decode through the multistream API (one stream, coupled when stereo) instead of
+    // opus_encode()/opus_decode(). The multistream layer adds its own pseudostack buffers.
+    uint8_t ms;
 };
 
 enum Status : uint8_t {
@@ -115,8 +118,9 @@ struct Options {
     Hooks hooks = {nullptr, nullptr};
 };
 
-// Case lists. Profiles: "full" (host sweep), "encode", "decode", "wrapper" (decode through
-// OpusPacketDecoder), "device" (on-target subset), "quick" (smoke test)
+// Case lists. Profiles: "full" (host sweep, raw and multistream API), "encode", "decode",
+// "multistream", "wrapper" (decode through OpusPacketDecoder), "device" (on-target subset),
+// "spot" (the per-group worst cases only), "quick" (smoke test)
 void build_cases(const char* profile, std::vector<Case>& out);
 
 Result run_case(const Case& c, const Buffers& buf, const Options& opt);

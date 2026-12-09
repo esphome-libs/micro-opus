@@ -17,6 +17,7 @@
 #include "micro_opus/ogg_opus_decoder.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "opus.h"
+#include "opus_multistream.h"
 
 #include <cstdio>
 #include <cstring>
@@ -40,7 +41,10 @@ namespace {
 
 // Largest frame: 120 ms at 48 kHz, stereo
 constexpr size_t MAX_FRAME_SAMPLES = 5760;
-constexpr size_t MAX_PACKET = 4000;
+// Output buffer for every encode: libopus's own cap on max_data_bytes (1276 bytes x 6 frames).
+// For frames over 20 ms opus_encode() sizes a pseudostack buffer from max_data_bytes, so passing
+// the cap measures the worst case for any caller's buffer.
+constexpr size_t MAX_PACKET = 1276 * 6;
 
 // ----------------------------------------------------------------------------
 // Audio source: speech, then music, decoded on the auxiliary pseudostack
@@ -136,44 +140,91 @@ private:
 // Guarded libopus calls (no destructors in these frames: a longjmp may skip them)
 // ----------------------------------------------------------------------------
 
+// An encoder through either API
+struct Enc {
+    OpusEncoder* raw;
+    OpusMSEncoder* ms;
+};
+void enc_ctl(const Enc& e, int request, opus_int32 value) {
+    if (e.ms != nullptr) {
+        opus_multistream_encoder_ctl(e.ms, request, value);
+    } else {
+        opus_encoder_ctl(e.raw, request, value);
+    }
+}
+void enc_destroy(const Enc& e) {
+    if (e.ms != nullptr) {
+        opus_multistream_encoder_destroy(e.ms);
+    } else {
+        opus_encoder_destroy(e.raw);
+    }
+}
+
+// One stream, coupled when stereo; mapping channel i to stream channel i
+const unsigned char STREAM_MAPPING[2] = {0, 1};
+
 struct EncCreateCtx {
     uint32_t fs;
     int ch;
     int app;
-    OpusEncoder* enc;
+    bool ms;
+    Enc enc;
 };
 int enc_create_fn(void* p) {
     auto* c = static_cast<EncCreateCtx*>(p);
     int err = OPUS_OK;
-    c->enc = opus_encoder_create(static_cast<opus_int32>(c->fs), c->ch, c->app, &err);
+    if (c->ms) {
+        c->enc.ms = opus_multistream_encoder_create(static_cast<opus_int32>(c->fs), c->ch, 1,
+                                                    c->ch - 1, STREAM_MAPPING, c->app, &err);
+    } else {
+        c->enc.raw = opus_encoder_create(static_cast<opus_int32>(c->fs), c->ch, c->app, &err);
+    }
     return err;
 }
 
 struct EncodeCtx {
-    OpusEncoder* enc;
+    Enc enc;
     const int16_t* pcm;
     int frame;
     unsigned char* out;
 };
 int encode_fn(void* p) {
     auto* c = static_cast<EncodeCtx*>(p);
-    return opus_encode(c->enc, c->pcm, c->frame, c->out, static_cast<opus_int32>(MAX_PACKET));
+    if (c->enc.ms != nullptr) {
+        return opus_multistream_encode(c->enc.ms, c->pcm, c->frame, c->out,
+                                       static_cast<opus_int32>(MAX_PACKET));
+    }
+    return opus_encode(c->enc.raw, c->pcm, c->frame, c->out, static_cast<opus_int32>(MAX_PACKET));
 }
 
 struct DecCreateCtx {
     uint32_t fs;
-    int ch;
+    int ch;         // output channels
+    int stream_ch;  // channels coded in the stream
+    bool ms;
     OpusDecoder* dec;
+    OpusMSDecoder* msdec;
 };
 int dec_create_fn(void* p) {
     auto* c = static_cast<DecCreateCtx*>(p);
     int err = OPUS_OK;
-    c->dec = opus_decoder_create(static_cast<opus_int32>(c->fs), c->ch, &err);
+    if (c->ms) {
+        // Stereo out of a mono stream plays it on both channels; mono out of a stereo stream
+        // takes the left channel (multistream has no downmix)
+        static const unsigned char MONO_TO_BOTH[2] = {0, 0};
+        const bool coupled = c->stream_ch == 2;
+        const unsigned char* mapping = (c->ch == 2 && !coupled) ? MONO_TO_BOTH : STREAM_MAPPING;
+        c->msdec = opus_multistream_decoder_create(static_cast<opus_int32>(c->fs), c->ch, 1,
+                                                   coupled ? 1 : 0, mapping, &err);
+    } else {
+        c->dec = opus_decoder_create(static_cast<opus_int32>(c->fs), c->ch, &err);
+    }
     return err;
 }
 
 struct DecodeCtx {
     OpusDecoder* dec;
+    OpusMSDecoder* msdec;
     const unsigned char* data;
     int len;
     int16_t* pcm;
@@ -182,6 +233,9 @@ struct DecodeCtx {
 };
 int decode_fn(void* p) {
     auto* c = static_cast<DecodeCtx*>(p);
+    if (c->msdec != nullptr) {
+        return opus_multistream_decode(c->msdec, c->data, c->len, c->pcm, c->frame, c->fec);
+    }
     return opus_decode(c->dec, c->data, c->len, c->pcm, c->frame, c->fec);
 }
 
@@ -241,28 +295,28 @@ struct Run {
     }
 };
 
-void apply_encoder_settings(OpusEncoder* enc, const Case& c) {
-    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(c.complexity));
-    opus_encoder_ctl(enc, OPUS_SET_BITRATE(c.bitrate));
+void apply_encoder_settings(const Enc& enc, const Case& c) {
+    enc_ctl(enc, OPUS_SET_COMPLEXITY(c.complexity));
+    enc_ctl(enc, OPUS_SET_BITRATE(c.bitrate));
     if (c.mode == SM_SILK) {
-        opus_encoder_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_SILK_ONLY);
+        enc_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_SILK_ONLY);
     } else if (c.mode == SM_HYBRID) {
-        opus_encoder_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_HYBRID);
+        enc_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_HYBRID);
     } else if (c.mode == SM_CELT) {
-        opus_encoder_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_CELT_ONLY);
+        enc_ctl(enc, PROBE_SET_FORCE_MODE_REQUEST, PROBE_MODE_CELT_ONLY);
     }
     if (c.bandwidth != OPUS_AUTO) {
-        opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(c.bandwidth));
+        enc_ctl(enc, OPUS_SET_BANDWIDTH(c.bandwidth));
     }
     if (c.fec != 0U) {
-        opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
-        opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(20));
+        enc_ctl(enc, OPUS_SET_INBAND_FEC(1));
+        enc_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(20));
     }
     if (c.dtx != 0U) {
-        opus_encoder_ctl(enc, OPUS_SET_DTX(1));
+        enc_ctl(enc, OPUS_SET_DTX(1));
     }
     if (c.cbr != 0U) {
-        opus_encoder_ctl(enc, OPUS_SET_VBR(0));
+        enc_ctl(enc, OPUS_SET_VBR(0));
     }
 }
 
@@ -293,12 +347,12 @@ void run_encode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
     PcmSource src(c.fs, c.ch, aux, ps, run.opt->speech_s, run.opt->music_s);
     probe_stack_install(ps);
 
-    EncCreateCtx cc = {c.fs, c.ch, c.app, nullptr};
+    EncCreateCtx cc = {c.fs, c.ch, c.app, c.ms != 0U, {nullptr, nullptr}};
     int err = OPUS_OK;
     if (!run.call(enc_create_fn, &cc, &err)) {
         return;
     }
-    if (err != OPUS_OK || cc.enc == nullptr) {
+    if (err != OPUS_OK || (cc.enc.raw == nullptr && cc.enc.ms == nullptr)) {
         run.opus_fail(err);
         return;
     }
@@ -316,7 +370,7 @@ void run_encode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
             break;
         }
     }
-    opus_encoder_destroy(cc.enc);
+    enc_destroy(cc.enc);
 }
 
 // Decodes one packet (or conceals one, data == nullptr) through OpusPacketDecoder, draining
@@ -354,7 +408,7 @@ void run_decode_wrapper(const Case& c, const probe_stack_t* ps, const probe_stac
         probe_stack_install(ps);
         return;
     }
-    apply_encoder_settings(gen, c);
+    apply_encoder_settings(Enc{gen, nullptr}, c);
     auto* dec = new micro_opus::OpusPacketDecoder(c.out_fs, c.out_ch);
 
     const int gen_frame = static_cast<int>(48000U / 10U * c.frame_x10 / 1000U);
@@ -407,15 +461,15 @@ void run_decode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
         probe_stack_install(ps);
         return;
     }
-    apply_encoder_settings(gen, c);
+    apply_encoder_settings(Enc{gen, nullptr}, c);
 
     probe_stack_install(ps);
-    DecCreateCtx dc = {c.out_fs, c.out_ch, nullptr};
+    DecCreateCtx dc = {c.out_fs, c.out_ch, c.ch, c.ms != 0U, nullptr, nullptr};
     if (!run.call(dec_create_fn, &dc, &err)) {
         opus_encoder_destroy(gen);
         return;
     }
-    if (err != OPUS_OK || dc.dec == nullptr) {
+    if (err != OPUS_OK || (dc.dec == nullptr && dc.msdec == nullptr)) {
         run.opus_fail(err);
         opus_encoder_destroy(gen);
         return;
@@ -425,7 +479,7 @@ void run_decode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
     const int out_frame = static_cast<int>(c.out_fs / 10U * c.frame_x10 / 1000U);
     uint32_t index = 0;
     bool fec_pending = false;
-    DecodeCtx d = {dc.dec, nullptr, 0, s->out, out_frame, 0};
+    DecodeCtx d = {dc.dec, dc.msdec, nullptr, 0, s->out, out_frame, 0};
 
     while (true) {
         probe_stack_install(aux);
@@ -492,7 +546,11 @@ void run_decode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
             break;
         }
     }
-    opus_decoder_destroy(dc.dec);
+    if (dc.msdec != nullptr) {
+        opus_multistream_decoder_destroy(dc.msdec);
+    } else {
+        opus_decoder_destroy(dc.dec);
+    }
     opus_encoder_destroy(gen);
 }
 
@@ -708,6 +766,15 @@ void build_cases(const char* profile, std::vector<Case>& out) {
     if (strcmp(profile, "full") == 0 || strcmp(profile, "decode") == 0) {
         full_decode_cases(out, ALL_FRAMES, NF, ALL_FS, NFS);
     }
+    if (strcmp(profile, "full") == 0 || strcmp(profile, "multistream") == 0) {
+        // The same encode and decode grids through the multistream API
+        const size_t first = out.size();
+        full_encode_cases(out, ALL_FS, NFS, ALL_FRAMES, NF, ALL_CX, 11, true, true, true, true);
+        full_decode_cases(out, ALL_FRAMES, NF, ALL_FS, NFS);
+        for (size_t i = first; i < out.size(); ++i) {
+            out[i].ms = 1;
+        }
+    }
     if (strcmp(profile, "wrapper") == 0) {
         // OpusPacketDecoder with 10 and 20 ms output buffers (partial path for longer packets)
         // and a 120 ms one (always the whole-packet fast path)
@@ -738,6 +805,14 @@ void build_cases(const char* profile, std::vector<Case>& out) {
         };
         out.insert(out.end(), DEVICE_CASES,
                    DEVICE_CASES + sizeof(DEVICE_CASES) / sizeof(DEVICE_CASES[0]));
+    }
+    if (strcmp(profile, "spot") == 0) {
+        // Only the worst case of each (kind, API, channels) group from the host sweeps
+        // (analyze.py spot-cases), for a quick on-target check
+        static const Case SPOT_CASES[] = {
+#include "spot_cases.inc"
+        };
+        out.insert(out.end(), SPOT_CASES, SPOT_CASES + sizeof(SPOT_CASES) / sizeof(SPOT_CASES[0]));
     }
     if (strcmp(profile, "quick") == 0) {
         static const uint32_t FS[] = {16000, 48000};
@@ -798,7 +873,7 @@ Result run_case(const Case& c, const Buffers& buf, const Options& opt) {
 const char* csv_header() {
     return "kind,variant,fs,ch,app,frame_ms,complexity,bitrate,mode,bandwidth,fec,dtx,cbr,out_fs,"
            "out_ch,loss,status,painted,exact,verified,aux_hwm,task_stack,calls,elapsed_ms,"
-           "opus_error,fatal,dec_buf_ms";
+           "opus_error,fatal,dec_buf_ms,ms";
 }
 
 void csv_line(char* out, size_t out_size, const char* variant, const Case& c, const Result& r) {
@@ -813,20 +888,20 @@ void csv_line(char* out, size_t out_size, const char* variant, const Case& c, co
             }
         }
     }
-    snprintf(
-        out, out_size,
-        "%s,%s,%u,%u,%s,%u.%u,%u,%ld,%s,%s,%u,%u,%u,%u,%u,%s,%s,%u,%u,%u,%u,%u,%u,%u,%d,%s,%u.%u",
-        c.kind == KIND_ENCODE ? "enc" : "dec", variant, static_cast<unsigned>(c.fs),
-        static_cast<unsigned>(c.ch), app_name(c.app), c.frame_x10 / 10U, c.frame_x10 % 10U,
-        static_cast<unsigned>(c.complexity), static_cast<long>(c.bitrate), mode_name(c.mode),
-        bw_name(c.bandwidth), static_cast<unsigned>(c.fec), static_cast<unsigned>(c.dtx),
-        static_cast<unsigned>(c.cbr), static_cast<unsigned>(c.out_fs),
-        static_cast<unsigned>(c.out_ch), LOSS[c.loss], status_name(r.status),
-        static_cast<unsigned>(r.painted), static_cast<unsigned>(r.exact),
-        static_cast<unsigned>(r.verified), static_cast<unsigned>(r.aux_hwm),
-        static_cast<unsigned>(r.task_stack), static_cast<unsigned>(r.calls),
-        static_cast<unsigned>(r.elapsed_ms), r.opus_error, fatal, c.dec_buf_x10 / 10U,
-        c.dec_buf_x10 % 10U);
+    snprintf(out, out_size,
+             "%s,%s,%u,%u,%s,%u.%u,%u,%ld,%s,%s,%u,%u,%u,%u,%u,%s,%s,%u,%u,%u,%u,%u,%u,%u,%d,%s,%u."
+             "%u,%u",
+             c.kind == KIND_ENCODE ? "enc" : "dec", variant, static_cast<unsigned>(c.fs),
+             static_cast<unsigned>(c.ch), app_name(c.app), c.frame_x10 / 10U, c.frame_x10 % 10U,
+             static_cast<unsigned>(c.complexity), static_cast<long>(c.bitrate), mode_name(c.mode),
+             bw_name(c.bandwidth), static_cast<unsigned>(c.fec), static_cast<unsigned>(c.dtx),
+             static_cast<unsigned>(c.cbr), static_cast<unsigned>(c.out_fs),
+             static_cast<unsigned>(c.out_ch), LOSS[c.loss], status_name(r.status),
+             static_cast<unsigned>(r.painted), static_cast<unsigned>(r.exact),
+             static_cast<unsigned>(r.verified), static_cast<unsigned>(r.aux_hwm),
+             static_cast<unsigned>(r.task_stack), static_cast<unsigned>(r.calls),
+             static_cast<unsigned>(r.elapsed_ms), r.opus_error, fatal, c.dec_buf_x10 / 10U,
+             c.dec_buf_x10 % 10U, static_cast<unsigned>(c.ms));
 }
 
 size_t encoder_state_bytes(uint8_t ch) {

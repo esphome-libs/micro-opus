@@ -41,7 +41,13 @@ builds the same staged sources as floating point, the ESP32-S3 default. The `ful
 complexity 0 to 10, every application, forced SILK/hybrid/CELT, three bitrates, FEC, DTX and CBR,
 plus decode of SILK, hybrid, CELT and mode-switching streams into every output rate and channel
 count, with packet loss concealment and FEC recovery. Those decode cases call `opus_decode()` with
-a buffer the size of the packet.
+a buffer the size of the packet. The whole grid runs twice: through `opus_encode()`/`opus_decode()`
+and through the multistream API (one stream, coupled when stereo; `ms` column), which adds
+pseudostack buffers of its own.
+
+Every encode passes a 7,656-byte packet buffer, libopus's own cap on `max_data_bytes`. For frames
+over 20 ms `opus_encode()` sizes a pseudostack buffer from that argument, so this measures the
+worst case for any caller's buffer.
 
 `--profile wrapper` decodes the same streams through `OpusPacketDecoder` with 10, 20 and 120 ms
 output buffers (`dec_buf_ms` column), with and without concealment, to show what the partial-output
@@ -65,6 +71,8 @@ arithmetics, plus a grid over the coding paths for the native stack numbers:
 python3 analyze.py device-cases results/host-fixed-full.csv results/host-float-full.csv > device_cases.inc
 ```
 
+`PROBE_PROFILE=spot` runs only the worst case of each (kind, API, channels) group, from
+`spot_cases.inc` (`analyze.py spot-cases`), for a check that takes minutes instead of hours.
 `PROBE_SECONDS=0.5` shortens each speech and music segment (default 1 s).
 
 ## Reports
