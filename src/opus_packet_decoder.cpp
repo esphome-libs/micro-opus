@@ -108,6 +108,7 @@ void OpusPacketDecoder::reset_unit() {
     this->hold_end_ = 0;
     this->frame_out_bytes_ = 0;
     this->plc_frame_samples_ = 0;
+    this->plc_last_samples_ = 0;
     this->frame_count_ = 0;
     this->next_frame_ = 0;
     this->is_plc_ = false;
@@ -133,6 +134,11 @@ size_t OpusPacketDecoder::get_pending_bytes() const {
     if (this->next_frame_ < this->frame_count_) {
         pending +=
             static_cast<size_t>(this->frame_count_ - this->next_frame_) * this->frame_out_bytes_;
+        if (this->is_plc_) {
+            // The last concealment unit may be shorter than the others
+            pending -=
+                (this->plc_frame_samples_ - this->plc_last_samples_) * this->output_frame_bytes();
+        }
     }
     return pending;
 }
@@ -199,6 +205,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     }
     this->is_plc_ = false;
     this->plc_frame_samples_ = 0;
+    this->plc_last_samples_ = 0;
 
     int nb_samples =
         opus_packet_get_nb_samples(input, static_cast<opus_int32>(input_len),
@@ -234,7 +241,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     if (count <= 0) {
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
-    this->frame_count_ = static_cast<uint8_t>(count);
+    this->frame_count_ = static_cast<uint16_t>(count);
     this->next_frame_ = 0;
     this->frame_out_bytes_ =
         (static_cast<size_t>(nb_samples) / static_cast<size_t>(count)) * bytes_per_frame;
@@ -282,22 +289,24 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
-    // Conceal in 20 ms units, like a multi-frame packet. One opus_decode() call for the whole span
-    // would size its scratch for all of it (a 120 ms stereo float copy is ~46 KB of pseudostack);
-    // libopus conceals in at most 20 ms steps internally anyway and applies no soft clipping to
-    // concealment, so the PCM is identical. Spans that aren't a whole number of 20 ms units (the
-    // valid frame sizes of 20 ms or less) stay one unit.
+    // Conceal in 20 ms units, like a multi-frame packet, with any remainder as a shorter last
+    // unit. One opus_decode() call for the whole span would size its scratch for all of it (a
+    // 120 ms stereo float copy is ~46 KB of pseudostack). libopus conceals in the same steps
+    // internally (at most 20 ms, in order, the remainder last) and applies no soft clipping to
+    // concealment, so the PCM is identical.
+    // libopus conceals multiples of 2.5 ms only; checking here keeps a bad span from failing
+    // after its first units were already output.
     const size_t unit_samples = this->pcm_format_.sample_rate() / 50U;
-    size_t units = 1;
-    if (frame_size_samples > unit_samples && frame_size_samples % unit_samples == 0 &&
-        frame_size_samples / unit_samples <= static_cast<size_t>(MAX_FRAMES_PER_PACKET)) {
-        units = frame_size_samples / unit_samples;
+    const size_t units = (frame_size_samples + unit_samples - 1) / unit_samples;
+    if (frame_size_samples % (this->pcm_format_.sample_rate() / 400U) != 0 || units > UINT16_MAX) {
+        return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
     this->required_output_bytes_ = frame_size_samples * bytes_per_frame;
     this->is_plc_ = true;
-    this->plc_frame_samples_ = frame_size_samples / units;
-    this->frame_count_ = static_cast<uint8_t>(units);
+    this->plc_frame_samples_ = std::min(frame_size_samples, unit_samples);
+    this->plc_last_samples_ = frame_size_samples - (units - 1) * this->plc_frame_samples_;
+    this->frame_count_ = static_cast<uint16_t>(units);
     this->next_frame_ = 0;
     this->frame_out_bytes_ = this->plc_frame_samples_ * bytes_per_frame;
     this->packet_len_ = 0;
@@ -375,9 +384,11 @@ OpusPacketResult OpusPacketDecoder::decode_one_frame(const uint8_t* packet, size
 
     int decoded = 0;
     if (this->is_plc_) {
-        decoded =
-            opus_decode(this->opus_decoder_, nullptr, 0, reinterpret_cast<int16_t*>(dest),
-                        static_cast<int>(std::min(dest_samples, this->plc_frame_samples_)), 0);
+        const size_t unit = (this->next_frame_ + 1U == this->frame_count_)
+                                ? this->plc_last_samples_
+                                : this->plc_frame_samples_;
+        decoded = opus_decode(this->opus_decoder_, nullptr, 0, reinterpret_cast<int16_t*>(dest),
+                              static_cast<int>(std::min(dest_samples, unit)), 0);
     } else {
         // Decode the frame as a code 0 packet. libopus decodes a multi-frame packet as a run of
         // single frames sharing one TOC, so doing the same here yields identical PCM. The code 0
