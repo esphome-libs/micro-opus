@@ -55,6 +55,7 @@ log/
 # Test outputs
 *.wav
 *.opus
+!tests/data/*.opus
 *.ogg
 *.pcm
 test_output/

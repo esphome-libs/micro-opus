@@ -24,6 +24,7 @@ tests/                   # Host CTest suite (unit + opus_compare conformance)
   qemu/                  # On-target (ESP32-S3 QEMU) conformance: validates Xtensa asm
   support/               # Shared test helpers (in-memory Ogg muxing)
   tools/                 # Measurement tools (opt-in)
+  data/                  # Small Ogg Opus fixtures (from generate_test_data.sh)
   fetch_vectors.sh       # Downloads the RFC 8251 test vectors
 ```
 
@@ -58,6 +59,9 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 2. **Staging build system** - Copies opus to `build/opus-staged/`, applies patches, builds from there
 3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread 120KB working memory
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
+5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
+   time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
+   patch. Multistream still needs a whole-packet buffer
 
 ## Configuration (Kconfig)
 
@@ -121,3 +125,7 @@ git add lib/opus
 - **Pseudostack overflow** - If decode fails, may need to increase `CONFIG_OPUS_PSEUDOSTACK_SIZE`
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
+- **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,
+  `ctest -L conformance`, and `host_examples/opus_to_wav/test_partial_output.py`
+- **An Opus frame can't be split** - SILK/hybrid output exists only in the caller's buffer, so
+  sub-frame output comes from holding a decoded frame

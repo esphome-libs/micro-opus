@@ -83,7 +83,7 @@ enum OggOpusResult : int8_t {
 
     // Resource errors (memory and buffer issues)
     OGG_OPUS_ALLOCATION_FAILED = -4,        ///< Memory allocation failed
-    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer too small for decoded samples
+    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer holds less than one frame
 
     // Opus decode errors (issues from the Opus decoder itself)
     OGG_OPUS_DECODE_ERROR = -6  ///< Opus decode failed (corrupted/invalid packet)
@@ -200,12 +200,21 @@ public:
      * This method processes input data, parsing Ogg pages and packets,
      * and decoding Opus frames to PCM output.
      *
-     * @param input Pointer to input Ogg Opus data (must not be nullptr)
+     * If a packet does not fit in the output buffer, the call writes as many whole frames as
+     * fit and the rest stays pending. While get_pending_samples() is nonzero, decode() outputs
+     * more of that packet and consumes no input. After the last input, keep calling with
+     * input_len 0 until get_pending_samples() is 0, or the end of the stream is lost.
+     *
+     * @note Multistream streams (more than two channels) still need an output buffer of
+     *       get_required_output_buffer_size() bytes.
+     *
+     * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0)
      * @param input_len Number of bytes available in input
      * @param output Pointer to output buffer for PCM samples (must not be nullptr).
      *               The buffer should be aligned for int16_t access. Currently outputs
      *               16-bit signed PCM samples (int16_t).
-     * @param output_size Number of bytes available in output buffer
+     * @param output_size Number of bytes available in output buffer (at least
+     *                    get_channels() * 2 once decoding begins)
      * @param bytes_consumed [OUT] Number of input bytes consumed (may be buffered internally)
      * @param samples_decoded [OUT] Number of PCM samples decoded (per channel)
      *
@@ -225,14 +234,12 @@ public:
      *       If an allocation fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves
      *       that resource uninitialized; subsequent calls retry until it succeeds.
      *
-     * @note **Parameter Validation**: Both input and output pointers must be valid
-     *       (non-null). Passing nullptr for either parameter will return
-     *       OGG_OPUS_INPUT_INVALID, even if input_len is 0.
+     * @note **Parameter Validation**: input may be null only when input_len is 0. The output
+     *       pointer may be null during header parsing but not once decoding begins.
      *
      * @note The user must advance the input pointer by bytes_consumed before
      *       calling decode() again.
-     * @note output_size is in bytes. For stereo 16-bit audio, you need
-     *       output_size >= samples_per_frame * 2 channels * 2 bytes.
+     * @note output_size is in bytes; samples_decoded is per channel.
      * @note Can handle arbitrarily small input chunks (even 1 byte at a time)
      *       thanks to internal header staging buffer.
      */
@@ -293,12 +300,20 @@ public:
     int16_t get_output_gain() const;
 
     /**
-     * @brief Get the required output buffer size for the last packet
+     * @brief Get the samples (per channel) of the current packet not yet output
      *
-     * This method returns the buffer size (in bytes) needed to decode
-     * the most recently processed audio packet. It is particularly useful
-     * after receiving OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL to determine the
-     * correct buffer size to allocate.
+     * Nonzero only when the output buffer was smaller than the packet; see decode(). Excludes
+     * samples that gapless trimming will drop.
+     *
+     * @return Pending samples per channel, or 0 when nothing is pending
+     */
+    size_t get_pending_samples() const;
+
+    /**
+     * @brief Get the output buffer size that holds the last packet in one call
+     *
+     * This method returns the buffer size (in bytes) for the most recently processed audio
+     * packet. Smaller buffers also work (see decode()), except for multistream streams.
      *
      * The returned value accounts for:
      * - Number of samples in the packet (based on frame size and frame count)
@@ -377,9 +392,14 @@ private:
     OggOpusResult validate_granule_position(int64_t granule_pos, size_t decoded_samples,
                                             bool is_eos, bool is_last_on_page);
 
-    // Pre-skip handling helper
-    OggOpusResult apply_pre_skip(uint8_t* output, size_t decoded_samples, uint8_t output_channels,
-                                 size_t& samples_decoded);
+    // Per-packet bookkeeping; sets the packet's visible range (pre-skip and end trimming)
+    OggOpusResult open_packet_window(size_t packet_samples, int64_t granule_pos, bool is_eos,
+                                     bool is_last_on_page);
+
+    // Write the packet in flight within its visible range. first_piece_bytes is what the packet's
+    // first decode already wrote to the start of output (0 when resuming).
+    OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
+                             size_t& samples_decoded);
 
     // Opus decoder creation helper
     OggOpusResult create_opus_decoder(uint8_t output_channels);
@@ -443,6 +463,12 @@ private:
     // Required output buffer size for the last audio packet (in bytes)
     size_t last_required_buffer_bytes_{0};
 
+    // Packet in flight, in samples per channel: visible range [window_lo_, window_hi_) and the
+    // samples pulled from the Opus decoder so far
+    size_t window_lo_{0};
+    size_t window_hi_{0};
+    size_t window_pos_{0};
+
     // RFC 7845 Section 4: First audio data page granule position validation
     // Tracks total samples that complete on the first audio data page
     // -1 = not yet on first audio page, 0+ = accumulating samples, validated after first page
@@ -469,6 +495,9 @@ private:
 
     // Pre-skip tracking
     bool pre_skip_applied_{false};
+
+    // A packet has output left to write; no input is read until it clears
+    bool packet_in_flight_{false};
 
     // RFC 7845 Section 4: Track header packets
     bool has_seen_opus_head_{false};

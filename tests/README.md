@@ -52,8 +52,16 @@ set), which are not committed (they are large and external). Download them once:
 tests/fetch_vectors.sh           # installs testvector*.bit/.dec into tests/vectors/
 ```
 
-Until they are present, `conformance_vectors` reports **Skipped** rather than failing. The fetch
-script pulls the RFC 8251 set by default; override the source with `OPUS_VECTORS_URL`.
+Until they are present, `conformance_vectors` and `conformance_vectors_partial` report **Skipped**
+rather than failing. The fetch script pulls the RFC 8251 set by default; override the source with
+`OPUS_VECTORS_URL`.
+
+## Fixtures
+
+`data/` holds small synthetic Ogg Opus files, one per way a packet can be split (CELT with 1, 3 and
+6 frames per packet, SILK 60 ms frames, mixed SILK/hybrid), used by
+`host_examples/opus_to_wav/test_partial_output.py`. They are committed;
+`generate_test_data.sh` (ffmpeg and opusenc) regenerates them byte for byte.
 
 ## Tests
 
@@ -63,7 +71,9 @@ script pulls the RFC 8251 set by default; override the source with `OPUS_VECTORS
 | `test_raw_packet` | `OpusPacketDecoder`: encode/decode round-trip, buffer-too-small recovery, PLC, reset |
 | `test_silent_channels` | `OggOpusDecoder`: channel mapping family 1 with a silent channel (value 255) |
 | `test_chunked` | `OggOpusDecoder`: reassembling a real multi-page stream fed 64 bytes at a time |
+| `test_partial_output` | Both decoders: small output buffers match a whole-packet decode byte for byte |
 | `conformance_vectors` | Patched libopus: official vectors decoded by us vs reference decodes (`opus_compare`) |
+| `conformance_vectors_partial` | The same vectors through a 100-byte output buffer, byte-compared with a whole-packet decode |
 
 ### Why the conformance test uses `opus_compare`
 

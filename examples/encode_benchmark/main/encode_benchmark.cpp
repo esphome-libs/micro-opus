@@ -222,18 +222,20 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
     const int FRAME_SIZE = audio->sample_rate / 50;  // 320 for 16kHz, 960 for 48kHz
 
     // Buffers - static to avoid stack overflow
-    // Size for max case: 960 samples * 2 channels * 2 frames = 3840 int16 audio samples
-    static int16_t decode_buffer[960 * 2 * 2];
+    // Decoded audio accumulates in accum_buffer (two 20 ms frames at 48 kHz stereo) until a frame
+    // is ready to encode. The decoder writes straight into its free space.
     static int16_t accum_buffer[960 * 2 * 2];
     static uint8_t encoded_output[16000];  // Max recommended Opus packet size
     size_t accum_samples = 0;              // Samples per channel in accum_buffer
+    const size_t accum_capacity = sizeof(accum_buffer) / sizeof(int16_t) / audio->channels;
 
     // Input tracking
     const uint8_t* input_ptr = audio->data;
     size_t input_remaining = audio->size;
 
-    // Process packet by packet
-    while (input_remaining > 0 || accum_samples >= FRAME_SIZE) {
+    // Process packet by packet, draining pending output after the input runs out
+    while (input_remaining > 0 || decoder.get_pending_samples() > 0 ||
+           accum_samples >= FRAME_SIZE) {
         // If we have enough samples, encode a frame
         while (accum_samples >= FRAME_SIZE) {
             int64_t encode_start = esp_timer_get_time();
@@ -265,30 +267,28 @@ static EncodeResult run_encode_test(const AudioConfig* audio, const EncoderConfi
         if (!result.success)
             break;
 
-        // Decode more samples if available
-        if (input_remaining > 0) {
+        // Decode more samples if available. The encode loop leaves under 20 ms behind, so there
+        // is always room for at least one frame.
+        if (input_remaining > 0 || decoder.get_pending_samples() > 0) {
             size_t bytes_consumed = 0;
             size_t samples_decoded = 0;
+            const size_t free_samples = accum_capacity - accum_samples;
 
             micro_opus::OggOpusResult decode_result = decoder.decode(
-                input_ptr, input_remaining, reinterpret_cast<uint8_t*>(decode_buffer),
-                sizeof(decode_buffer), bytes_consumed, samples_decoded);
+                input_ptr, input_remaining,
+                reinterpret_cast<uint8_t*>(accum_buffer + accum_samples * audio->channels),
+                free_samples * audio->channels * sizeof(int16_t), bytes_consumed, samples_decoded);
 
             input_ptr += bytes_consumed;
             input_remaining -= bytes_consumed;
-
-            // Append decoded samples to accumulation buffer
-            if (samples_decoded > 0) {
-                memcpy(accum_buffer + accum_samples * audio->channels, decode_buffer,
-                       samples_decoded * audio->channels * sizeof(int16_t));
-                accum_samples += samples_decoded;
-            }
+            accum_samples += samples_decoded;
 
             if (decode_result != micro_opus::OGG_OPUS_OK) {
                 break;  // End of stream or error
             }
 
-            if (bytes_consumed == 0 && input_remaining > 0) {
+            // Outputting pending samples counts as progress
+            if (bytes_consumed == 0 && samples_decoded == 0 && input_remaining > 0) {
                 ESP_LOGE(TAG, "Decode stalled");
                 result.success = false;
                 break;

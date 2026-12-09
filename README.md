@@ -10,6 +10,7 @@ An embedded-focused wrapper for the Opus audio codec. Designed as an ESP-IDF com
 ## Features
 
 - **Ogg Opus container support**: C++ streaming decoder with zero-copy optimization
+- **Small output buffers**: Any output buffer of at least one frame (4 bytes for 16-bit stereo) works; larger packets are output across several calls. See [Small Output Buffers](#small-output-buffers)
 - **Xtensa DSP optimizations**: ~17-25% faster decoding on ESP32/ESP32-S3 (see [DSP Instructions](#xtensa-dsp-instructions))
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback
 - **Thread-safe**: Per-thread 120KB pseudostack enables concurrent usage with 5-8KB task stacks
@@ -153,8 +154,8 @@ micro_opus::OggOpusDecoder decoder;
 // Allocate output buffer (int16_t for 16-bit PCM samples)
 int16_t pcm_buffer[960 * 2];  // 20ms @ 48kHz stereo
 
-// Decode loop
-while (have_input_data) {
+// Decode loop; keep calling while output is pending, even after the input runs out
+while (have_input_data || decoder.get_pending_samples() > 0) {
     size_t bytes_consumed, samples_decoded;
 
     micro_opus::OggOpusResult result = decoder.decode(
@@ -180,6 +181,14 @@ uint8_t channels = decoder.get_channels();
 
 See the [decode benchmark example](examples/decode_benchmark) for a complete working example.
 
+### Small Output Buffers
+
+Both decoders accept an output buffer smaller than a packet, down to one frame (`channels * 2` bytes). If a packet does not fit, `decode()` fills the buffer and keeps the rest pending; the following calls output more of it without consuming input. Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacketDecoder`) is 0, including after your input runs out, or the end of the stream is lost.
+
+A buffer that holds a whole packet costs nothing extra. A buffer smaller than one Opus frame (3,840 bytes for 20 ms at 48 kHz stereo) makes the decoder allocate a one-frame holding buffer, plus a copy of the packet when it has several frames.
+
+Multistream streams (more than two channels) still need a buffer of `get_required_output_buffer_size()` bytes. In floating-point builds, a multi-frame packet split across calls is soft-clipped per Opus frame, so audio exceeding full scale can differ from a whole-packet decode.
+
 ## Memory Usage
 
 **PSRAM is strongly recommended.** Without it, multi-threaded usage may exhaust internal RAM.
@@ -189,6 +198,7 @@ See the [decode benchmark example](examples/decode_benchmark) for a complete wor
 | Pseudostack | 120KB per thread | Working memory during encode/decode |
 | Encoder/decoder state | ~30-50KB per instance | Plus shared tables |
 | Task stack | 5-8KB | Much smaller than the 40-60KB needed without pseudostack |
+| Pending output | One Opus frame + one packet | Only with an output buffer smaller than one Opus frame |
 
 ### Thread-Safe Architecture
 
@@ -244,6 +254,14 @@ ctest --test-dir tests/build --output-on-failure
 An on-target conformance suite in [`tests/qemu/`](tests/qemu/) runs the same RFC 8251 vectors on an
 emulated ESP32-S3 under `qemu-system-xtensa` to exercise the Xtensa LX7 assembly that the host suite
 cannot compile. See [tests/qemu/README.md](tests/qemu/README.md).
+
+Small output buffers have their own checks, which require output byte-identical to a whole-packet
+decode: `test_partial_output`, `conformance_vectors_partial`, and an end-to-end script over real
+`.opus` files:
+
+```bash
+python3 host_examples/opus_to_wav/test_partial_output.py --decoder build/opus_to_wav
+```
 
 ## License
 
