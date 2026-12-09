@@ -22,9 +22,11 @@
 namespace micro_opus {
 namespace test_hooks {
 
-// While positive, each OggOpusDecoder multistream decoder setup fails as if its allocation had
-// failed (returning OGG_OPUS_ALLOCATION_FAILED) and decrements this count.
-extern int fail_multistream_allocations;
+// While positive, each decoder_buffer_alloc() call (src/decoder_memory.h: both decoders' libopus
+// state and buffers) returns nullptr and decrements this count. A buffer that is already large
+// enough is never reallocated, so a failure is injected only where a real allocation would happen,
+// and after decoder_buffer_ensure() has freed the old buffer, as a real one would be.
+extern int fail_decoder_allocations;
 
 }  // namespace test_hooks
 }  // namespace micro_opus

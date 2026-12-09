@@ -41,15 +41,11 @@
 #include <climits>
 #include <cstring>
 
-#ifdef MICRO_OPUS_TEST_HOOKS
-#include "test_hooks.h"
-#endif
-
 namespace micro_opus {
 
 #ifdef MICRO_OPUS_TEST_HOOKS
 namespace test_hooks {
-int fail_multistream_allocations = 0;
+int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
 }  // namespace test_hooks
 #endif
 
@@ -210,13 +206,6 @@ OggOpusResult OggOpusDecoder::create_opus_decoder(uint8_t output_channels) {
         if (state_bytes <= 0) {
             return OGG_OPUS_INPUT_INVALID;
         }
-#ifdef MICRO_OPUS_TEST_HOOKS
-        // Stand in for decoder_buffer_ensure() running out of memory
-        if (test_hooks::fail_multistream_allocations > 0) {
-            --test_hooks::fail_multistream_allocations;
-            return OGG_OPUS_ALLOCATION_FAILED;
-        }
-#endif
         if (!decoder_buffer_ensure(ms_state_, ms_state_capacity_,
                                    static_cast<size_t>(state_bytes))) {
             return OGG_OPUS_ALLOCATION_FAILED;

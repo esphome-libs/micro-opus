@@ -31,10 +31,20 @@
 #include <cstdlib>
 #endif
 
+#ifdef MICRO_OPUS_TEST_HOOKS
+#include "test_hooks.h"
+#endif
+
 namespace micro_opus {
 
 /// @brief Allocate decoder memory with the OPUS_STATE memory preference
 inline void* decoder_buffer_alloc(size_t size) {
+#ifdef MICRO_OPUS_TEST_HOOKS
+    if (test_hooks::fail_decoder_allocations > 0) {
+        --test_hooks::fail_decoder_allocations;
+        return nullptr;
+    }
+#endif
 #ifdef ESP_PLATFORM
 #if defined(CONFIG_OPUS_STATE_PREFER_INTERNAL)
     return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
