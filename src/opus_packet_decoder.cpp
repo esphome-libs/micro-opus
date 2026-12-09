@@ -44,6 +44,11 @@ constexpr uint8_t TOC_FRAME_COUNT_MASK = 0xFCU;
 // RFC 6716 3.2.5: at most 48 frames per packet
 constexpr int MAX_FRAMES_PER_PACKET = 48;
 
+// conceal_loss() works in 20 ms units (50 per second). libopus conceals only multiples of
+// 2.5 ms (400 per second), the shortest Opus frame.
+constexpr uint32_t PLC_UNITS_PER_SECOND = 50U;
+constexpr uint32_t OPUS_QUANTA_PER_SECOND = 400U;
+
 // Same Kconfig memory preference as the libopus decoder state (patches/custom_support.h)
 void* decoder_buffer_alloc(size_t size) {
 #ifdef ESP_PLATFORM
@@ -293,12 +298,12 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     // unit. One opus_decode() call for the whole span would size its scratch for all of it (a
     // 120 ms stereo float copy is ~46 KB of pseudostack). libopus conceals in the same steps
     // internally (at most 20 ms, in order, the remainder last) and applies no soft clipping to
-    // concealment, so the PCM is identical.
-    // libopus conceals multiples of 2.5 ms only; checking here keeps a bad span from failing
-    // after its first units were already output.
-    const size_t unit_samples = this->pcm_format_.sample_rate() / 50U;
+    // concealment, so the PCM is identical. A span that isn't a multiple of 2.5 ms is refused
+    // here: chunked, it would fail only at its last unit, after audio was already output.
+    const uint32_t rate = this->pcm_format_.sample_rate();
+    const size_t unit_samples = rate / PLC_UNITS_PER_SECOND;
     const size_t units = (frame_size_samples + unit_samples - 1) / unit_samples;
-    if (frame_size_samples % (this->pcm_format_.sample_rate() / 400U) != 0 || units > UINT16_MAX) {
+    if (frame_size_samples % (rate / OPUS_QUANTA_PER_SECOND) != 0 || units > UINT16_MAX) {
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
