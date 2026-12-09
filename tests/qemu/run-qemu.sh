@@ -9,6 +9,7 @@
 #
 # Usage:
 #   tests/qemu/run-qemu.sh [--variant float|fixed] [--no-build] [--timeout SECONDS]
+#                          [--shards N]
 #
 # --variant picks the decode path: float (the ESP32-S3 default) or fixed, which
 # layers sdkconfig.fixed.defaults. The fixed variant exercises fixed_lx7.h and the
@@ -19,6 +20,11 @@
 #
 # --no-build runs the firmware already in build/<variant>; CI builds it first,
 # with the same idf.py command, so its ccache steps can sit between the two.
+#
+# --shards N splits the 24 decodes across N QEMU processes run in parallel from
+# the same image (default: the number of CPUs, at most 24). Each emulated chip
+# runs on one host thread and the float decode is slow under emulation, so this
+# is where most of the wall-clock time goes. --timeout applies to each shard.
 #
 # Requirements:
 #   - An ESP-IDF environment (idf.py on PATH: . "$IDF_PATH/export.sh"). ESP-IDF
@@ -35,6 +41,8 @@ VARIANT="float"
 BUILD=1
 # The decode streams ~95 MB of raw PCM over the emulated UART; give it room.
 TIMEOUT=900
+NCPU="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+SHARDS="$NCPU"
 
 while [ "${1:-}" != "" ]; do
     case "$1" in
@@ -45,10 +53,19 @@ while [ "${1:-}" != "" ]; do
         --timeout)
             shift; [ "$#" -ge 1 ] || { echo "--timeout requires a value" >&2; exit 2; }
             TIMEOUT="$1" ;;
+        --shards)
+            shift; [ "$#" -ge 1 ] || { echo "--shards requires a value" >&2; exit 2; }
+            SHARDS="$1" ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
     shift
 done
+
+case "$SHARDS" in
+    ''|*[!0-9]*|0) echo "--shards needs a positive number, got '$SHARDS'" >&2; exit 2 ;;
+esac
+# There are 24 decodes (12 vectors at 1 and 2 channels); more shards sit idle.
+[ "$SHARDS" -le 24 ] || SHARDS=24
 
 case "$VARIANT" in
     float) DEFAULTS="sdkconfig.defaults" ;;
@@ -86,13 +103,40 @@ mkdir -p "$WORK"
 echo "==> Building host opus_compare"
 cc -O2 -o "$WORK/opus_compare" "$ROOT/lib/opus/src/opus_compare.c" -lm
 
-LOG="$WORK/qemu.log"
-"$PROJ/run-image.sh" \
-    "$BUILD_DIR/bootloader/bootloader.bin" \
-    "$BUILD_DIR/partition_table/partition-table.bin" \
-    "$BUILD_DIR/qemu_opus_test.bin" \
-    "$LOG" \
-    --timeout "$TIMEOUT"
+# Clear the previous run's logs and PCM, which may come from a different shard
+# count.
+rm -f "$WORK"/qemu*.log "$WORK"/qemu*.log.pcm "$WORK"/run.*.out
+
+# One QEMU per shard, in parallel. Each run's output goes to its own file and is
+# printed in shard order once all have finished, so the logs don't interleave.
+echo "==> Running $SHARDS QEMU shard(s) in parallel (timeout ${TIMEOUT}s each)"
+start=$SECONDS
+logs=()
+pids=()
+for ((i = 0; i < SHARDS; i++)); do
+    log="$WORK/qemu.$i.log"
+    logs+=("$log")
+    "$PROJ/run-image.sh" \
+        "$BUILD_DIR/bootloader/bootloader.bin" \
+        "$BUILD_DIR/partition_table/partition-table.bin" \
+        "$BUILD_DIR/qemu_opus_test.bin" \
+        "$log" \
+        --timeout "$TIMEOUT" --shard "$i/$SHARDS" > "$WORK/run.$i.out" 2>&1 &
+    pids+=("$!")
+done
+run_failed=0
+for ((i = 0; i < SHARDS; i++)); do
+    if ! wait "${pids[$i]}"; then run_failed=1; fi
+done
+for ((i = 0; i < SHARDS; i++)); do
+    echo "--- shard $i of $SHARDS"
+    cat "$WORK/run.$i.out"
+done
+echo "==> QEMU finished in $((SECONDS - start))s"
+if [ "$run_failed" -ne 0 ]; then
+    echo "==> FAILED: at least one QEMU shard did not finish (see above)"
+    exit 1
+fi
 
 echo "==> Comparing decoded PCM against references"
-exec "$PROJ/compare.sh" "$LOG" "$WORK/opus_compare" "$ROOT/tests/vectors" "$WORK"
+exec "$PROJ/compare.sh" -j "$NCPU" "$WORK/opus_compare" "$ROOT/tests/vectors" "$WORK" "${logs[@]}"

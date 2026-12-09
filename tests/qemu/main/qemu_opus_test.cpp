@@ -31,10 +31,11 @@
  *   UART0, console, captured to the serial log:
  *     ===OPUS_QEMU_START===
  *     vectors=12
+ *     shard=0/4
  *     @@VEC name=testvector01 ch=2 rate=48000
  *     @@END name=testvector01 ch=2 bytes=1234560 status=ok
- *     (each vector decoded at ch=1 and ch=2)
- *     ===OPUS_QEMU_DONE=== count=24 fail=0
+ *     (each vector decoded at ch=1 and ch=2; a shard runs only its share)
+ *     ===OPUS_QEMU_DONE=== count=6 fail=0
  *
  *   UART1, raw binary: every decode's interleaved int16 PCM, concatenated in the
  *     order the @@END markers appear. run-image.sh routes it to a host file
@@ -46,16 +47,25 @@
  * keeps stray ESP-IDF log lines out of the binary stream. Semihosting to a host
  * file would be faster, but ESP-IDF gates its semihosting VFS on an attached JTAG
  * debugger, which QEMU does not present.
+ *
+ * Sharding: QEMU emulates one image per process, and the float decode is slow
+ * under emulation (every FP instruction is a softfloat helper call), so the host
+ * runs several QEMU processes from the same image, each decoding a share of the
+ * 24 decodes. run-image.sh writes the shard index and count into the "shard"
+ * data partition of each flash image; read_shard() picks them up. An erased or
+ * missing partition means one shard, i.e. every decode.
  */
 
 #include "driver/uart.h"
 #include "esp_err.h"
+#include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "qemu_vectors.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -68,6 +78,40 @@ constexpr uint32_t MAX_PACKET_BYTES = 61440;
 // chardev backend, so no GPIO routing is needed under emulation.
 constexpr uart_port_t PCM_UART = UART_NUM_1;
 constexpr int PCM_TX_BUF_BYTES = 1 << 14;  // 16 KB driver TX ring; ISR drains to FIFO
+
+// The "shard" partition in partitions.csv; run-image.sh writes the same layout.
+constexpr esp_partition_subtype_t SHARD_PARTITION_SUBTYPE =
+    static_cast<esp_partition_subtype_t>(0x40);
+constexpr char SHARD_MAGIC[4] = {'S', 'H', 'R', 'D'};
+
+struct Shard {
+    unsigned int index;
+    unsigned int count;
+};
+
+// Read the shard this image runs: the "SHRD" magic, then the index and the count
+// as one byte each. Anything else (an erased partition, a plain flash image from
+// an older run-image.sh) runs every decode.
+Shard read_shard() {
+    const esp_partition_t* part =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, SHARD_PARTITION_SUBTYPE, "shard");
+    uint8_t buf[6] = {};
+    if (part != nullptr && esp_partition_read(part, 0, buf, sizeof(buf)) == ESP_OK &&
+        std::memcmp(buf, SHARD_MAGIC, sizeof(SHARD_MAGIC)) == 0 && buf[5] > 0 && buf[4] < buf[5]) {
+        return {buf[4], buf[5]};
+    }
+    return {0, 1};
+}
+
+// The shard that runs decode number k. Assigned in a snake order (0..n-1, then
+// n-1..0, ...) rather than round-robin so that each shard gets a mix of mono and
+// stereo decodes: with round-robin and an even shard count, some shards would get
+// only the ch=1 decodes and the others only the slower ch=2 ones.
+unsigned int shard_of(unsigned int k, unsigned int count) {
+    const unsigned int round = k / count;
+    const unsigned int pos = k % count;
+    return (round % 2 == 0) ? pos : count - 1 - pos;
+}
 
 uint32_t read_be32(const uint8_t* p) {
     return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
@@ -132,6 +176,8 @@ bool decode_vector(const qemu_vector_t& vec, int channels, long* out_bytes) {
 extern "C" void app_main(void) {
     std::printf("\n===OPUS_QEMU_START===\n");
     std::printf("vectors=%u\n", QEMU_VECTOR_COUNT);
+    const Shard shard = read_shard();
+    std::printf("shard=%u/%u\n", shard.index, shard.count);
     std::fflush(stdout);
 
     // Bring up the raw-PCM UART before decoding. uart_write_bytes() blocks on a
@@ -152,8 +198,12 @@ extern "C" void app_main(void) {
     // Decode at both channel counts, mirroring the host run_vectors.sh, which
     // accepts a match against either the stereo (.dec) or mono (m.dec) reference.
     const int channels[] = {1, 2};
+    unsigned int k = 0;  // decode number across all shards
     for (unsigned int i = 0; i < QEMU_VECTOR_COUNT; i++) {
         for (int ch : channels) {
+            if (shard_of(k++, shard.count) != shard.index) {
+                continue;
+            }
             long bytes = 0;
             if (!decode_vector(QEMU_VECTORS[i], ch, &bytes)) {
                 fail++;

@@ -108,7 +108,8 @@ jobs:
           key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
       # The local driver, so CI exercises it too: it runs the image under QEMU and compares the
-      # decoded PCM on the host with opus_compare.
+      # decoded PCM on the host with opus_compare. It splits the decodes across one QEMU process per
+      # runner CPU and runs the comparisons in parallel too; --timeout applies to each QEMU process.
       - name: Decode vectors under QEMU and compare on host
         shell: bash
         env:
