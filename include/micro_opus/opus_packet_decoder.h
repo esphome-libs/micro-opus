@@ -302,13 +302,15 @@ public:
     /// @param output Pointer to the output buffer (must not be nullptr), aligned for int16_t access
     /// @param output_size_bytes Number of bytes available in the output buffer (at least
     ///                          get_pcm_format().min_output_bytes())
-    /// @param frame_size_samples Number of samples per channel to synthesize. Must be a valid Opus
-    ///                           frame size at the configured rate (a multiple of 2.5 ms, e.g. 960
-    ///                           for 20 ms at 48 kHz); typically the frame size of the surrounding
-    ///                           packets. Must not be 0.
+    /// Spans longer than 20 ms are concealed in 20 ms steps, so concealing a long gap needs no
+    /// more working memory (pseudostack) than 20 ms does, and the audio matches one libopus call.
+    ///
+    /// @param frame_size_samples Number of samples per channel to synthesize: a multiple of
+    ///                           2.5 ms at the configured rate (e.g. 960 for 20 ms at 48 kHz),
+    ///                           typically the frame size of the surrounding packets. Must not be
+    ///                           0 or longer than 65535 x 20 ms (about 21 minutes).
     /// @param[out] bytes_written Number of PCM bytes written (total across all channels). Set to 0
-    /// on
-    ///                           any error.
+    ///                           on any error.
     ///
     /// @return OPUS_PACKET_DECODER_SUCCESS, or a negative error code; see OpusPacketResult
     MICRO_OPUS_NODISCARD OpusPacketResult conceal_loss(uint8_t* output, size_t output_size_bytes,
@@ -377,6 +379,15 @@ private:
     /// @brief Drop the packet in flight and its pending output, keeping the buffers
     void reset_unit();
 
+    /// @brief Output bytes of the next unit to decode: a frame of the packet in flight, or a
+    /// conceal_loss() unit (the last of which may be shorter)
+    size_t next_unit_bytes() const {
+        if (this->is_plc_ && this->next_frame_ + 1U == this->frame_count_) {
+            return this->plc_last_samples_ * this->output_frame_bytes();
+        }
+        return this->frame_out_bytes_;
+    }
+
     /// @brief Bytes in one output frame
     size_t output_frame_bytes() const {
         return static_cast<size_t>(this->pcm_format_.num_channels()) *
@@ -412,18 +423,21 @@ private:
     size_t hold_pos_{0};  // Undelivered bytes are [hold_pos_, hold_end_)
     size_t hold_end_{0};
     size_t frame_out_bytes_{0};    // Output bytes per Opus frame of the packet in flight
-    size_t plc_frame_samples_{0};  // conceal_loss() frame size
+    size_t plc_frame_samples_{0};  // conceal_loss() samples per unit (at most 20 ms)
+    size_t plc_last_samples_{0};   // conceal_loss() samples in the last unit (the remainder)
 
     // 16-bit fields
 
     // Fixed output gain (Q7.8 dB) applied via OPUS_SET_GAIN; 0 = unity. From set_output_gain().
     int16_t output_gain_{0};
 
+    // Frames in the packet in flight, or conceal_loss() units (a long span has many)
+    uint16_t frame_count_{0};
+    uint16_t next_frame_{0};  // Next frame to decode; == frame_count_ once all are decoded
+
     // 8-bit fields
 
-    uint8_t frame_count_{0};  // Frames in the packet in flight
-    uint8_t next_frame_{0};   // Next frame to decode; == frame_count_ once all are decoded
-    bool is_plc_{false};      // The unit in flight is a conceal_loss() frame
+    bool is_plc_{false};  // The unit in flight is a conceal_loss() frame
 };
 
 }  // namespace micro_opus

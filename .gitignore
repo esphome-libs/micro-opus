@@ -118,6 +118,9 @@ tests/qemu/sdkconfig.old
 # into the build dir (main/CMakeLists.txt). A copy in the source tree is stale.
 tests/qemu/vectors_data.c
 
+# Pseudostack probe output (tests/tools/pseudostack): CSVs and serial logs of each run
+tests/tools/pseudostack/results/
+
 # Benchmark/test data
 *.tar.gz
 *.tar

@@ -39,6 +39,8 @@ cd "$ROOT_DIR"
 #   preprocessorErrorDirective on tests/tools/measure_zerocopy.cpp -- the opt-in
 #       tool #errors unless MICRO_OGG_DEMUXER_DEBUG is defined; cppcheck still
 #       checks it with the macro defined (see -D__CPPCHECK__ below)
+#   preprocessorErrorDirective on tests/tools/pseudostack/probe_shim.c -- the
+#       standalone probe #errors unless its CMake passes PROBE_GLOBAL_STACK_SIZE
 #
 # examples/ and tests/qemu/ compile against ESP-IDF headers cppcheck can't see;
 # that only shallows the analysis of those files, it doesn't produce false
@@ -70,11 +72,14 @@ cppcheck \
     --suppress='functionStatic:include/micro_opus/*' \
     --suppress='ctuOneDefinitionRuleViolation:examples/*' \
     --suppress='preprocessorErrorDirective:tests/tools/measure_zerocopy.cpp' \
+    --suppress='preprocessorErrorDirective:tests/tools/pseudostack/probe_shim.c' \
     -i build \
     -i host_examples/opus_to_wav/build \
     -i host_examples/pseudostack_probe/build \
     -i tests/build \
     -i tests/qemu/build \
+    -i tests/tools/pseudostack/build \
+    -i tests/tools/pseudostack/esp/build \
     -i tests/qemu/.pio \
     -i examples/decode_benchmark/.pio \
     -i examples/encode_benchmark/.pio \
