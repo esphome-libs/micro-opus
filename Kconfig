@@ -11,70 +11,89 @@ menu "Opus Audio Codec"
             Select the temporary memory allocation strategy for Opus:
 
             - Thread-safe pseudostack (recommended): Uses pthread thread-local
-              storage to provide a separate 120KB pseudostack per thread. Safe
-              for concurrent use from multiple FreeRTOS tasks. Automatically
-              uses PSRAM when available.
+              storage to provide a separate pseudostack per thread (see
+              "Pseudostack size"). Safe for concurrent use from multiple
+              FreeRTOS tasks. Automatically uses PSRAM when available.
 
             - Non-threadsafe pseudostack: Original Opus implementation using
               global variables. NOT safe for concurrent use from multiple tasks.
               Only use if you guarantee single-threaded Opus access.
 
             - alloca: Uses stack-based allocation. Requires larger task stack
-              sizes (add ~120KB per task using Opus).
+              sizes (add up to ~50KB fixed-point or ~105KB floating-point per
+              task using Opus).
 
         config OPUS_THREADSAFE_PSEUDOSTACK
             bool "Thread-safe pseudostack (pthread TLS)"
             select FREERTOS_TLSP_DELETION_CALLBACKS
             help
                 Uses pthread thread-local storage to provide thread-safe
-                pseudostack allocation. Each thread gets its own 120KB
-                pseudostack (allocated from PSRAM when available). Safe for
-                concurrent Opus use from multiple FreeRTOS tasks. Automatic
-                cleanup when tasks exit.
+                pseudostack allocation. Each thread that calls Opus gets its own
+                pseudostack of OPUS_PSEUDOSTACK_SIZE bytes (allocated from PSRAM
+                when available). Safe for concurrent Opus use from multiple
+                FreeRTOS tasks. Automatic cleanup when tasks exit.
 
         config OPUS_NONTHREADSAFE_PSEUDOSTACK
             bool "Non-threadsafe pseudostack (original)"
             help
                 Original Opus pseudostack implementation using global variables.
                 NOT thread-safe - do not use Opus concurrently from multiple
-                tasks with this mode. Single 120KB pseudostack shared globally.
+                tasks with this mode. Single pseudostack of OPUS_PSEUDOSTACK_SIZE
+                bytes shared globally.
 
         config OPUS_USE_ALLOCA
             bool "Stack allocation (alloca)"
             help
                 Uses alloca() for temporary allocations on the task stack.
-                Requires larger task stack sizes (~120KB additional per task).
+                Each task using Opus needs extra stack for the same allocations
+                the pseudostack would hold: up to ~50KB fixed-point or ~105KB
+                floating-point (see "Pseudostack size" for per-use figures).
                 Thread-safe but memory-intensive.
 
     endchoice
 
     config OPUS_PSEUDOSTACK_SIZE
         int "Pseudostack size (bytes)"
-        default 120000
-        range 60000 240000
+        range 24576 240000 if OPUS_FLOATING_POINT
+        range 16384 240000
+        default 120000 if OPUS_FLOATING_POINT
+        default 53248
         depends on OPUS_THREADSAFE_PSEUDOSTACK || OPUS_NONTHREADSAFE_PSEUDOSTACK
         help
-            Configure the size of the pseudostack buffer used for temporary
-            memory allocations during Opus encoding/decoding.
+            Size of the pseudostack: the working memory Opus allocates from
+            during each encode or decode call.
 
-            Default: 120000 bytes (120KB)
-            Range: 60000 to 240000 bytes (60KB to 240KB)
+            For THREADSAFE_PSEUDOSTACK mode, each thread that calls Opus gets
+            its own buffer of this size (allocated from PSRAM when available).
+            For NONTHREADSAFE_PSEUDOSTACK mode, there is one global buffer.
+            Encoding and decoding on the same thread share the buffer, so size
+            it for the larger of the two, not their sum.
 
-            For THREADSAFE_PSEUDOSTACK mode, each thread gets its own buffer
-            of this size (allocated from PSRAM when available).
+            Measured peak use plus ~10% headroom, on ESP32, ESP32-S3 and
+            ESP32-P4 (the chip makes no meaningful difference), for
+            fixed-point / floating-point builds:
 
-            For NONTHREADSAFE_PSEUDOSTACK mode, there is one global buffer
-            of this size.
+              Decode, output buffer <= 20 ms           16384  / 32768
+              Decode, buffer holding a 120 ms packet   16384  / 69632
+              Encode mono, frames <= 20 ms             32768  / 36864
+              Encode stereo, frames <= 20 ms           49152  / 61440
+              Encode anything (120 ms, 48 kHz stereo)  53248  / 120000
 
-            When to increase:
-            - If you encounter "pseudostack overflow" errors, increase this value
-            - Complex encoding scenarios may require more memory
-            - Typical range: 100KB-150KB
+            "Output buffer" is the buffer given to OggOpusDecoder or
+            OpusPacketDecoder: with 20 ms or less, a floating-point build
+            decodes one Opus frame at a time and needs about half. Sample
+            rate, complexity, bitrate, FEC and packet loss are all covered by
+            the figures above.
 
-            When to decrease:
-            - To reduce memory usage if PSRAM is limited
-            - Only decrease if you're sure your use case doesn't overflow
-            - Monitor for "pseudostack overflow" errors after decreasing
+            The defaults (53248 fixed-point, 120000 floating-point) cover
+            every configuration. The minimums are the smallest useful sizes:
+            16384 decodes any stream in fixed point, 24576 decodes 20 ms
+            packets in floating point.
+
+            Opus does not bounds-check the pseudostack: a buffer that is too
+            small corrupts the memory after it rather than failing cleanly.
+            Size it for the largest frame size, channel count and mode your
+            application will use.
 
             Note: This option only applies to pseudostack allocation modes.
             The USE_ALLOCA mode allocates memory on the task stack instead.
@@ -138,7 +157,8 @@ menu "Opus Audio Codec"
             temporary allocations. It is accessed hundreds of times per frame.
 
             Memory tradeoff:
-            - Prefer internal RAM: Uses 120KB+ internal RAM
+            - Prefer internal RAM: Uses OPUS_PSEUDOSTACK_SIZE bytes of
+              internal RAM per pseudostack
             - Prefer PSRAM: Conserves internal RAM
 
             For THREADSAFE mode: Each thread gets its own buffer
@@ -158,8 +178,8 @@ menu "Opus Audio Codec"
                 Try to allocate pseudostack from internal RAM first. If internal
                 RAM allocation fails, fall back to PSRAM.
 
-                Uses significant internal RAM (120KB+ per thread for THREADSAFE
-                mode, 120KB total for NONTHREADSAFE mode).
+                Uses significant internal RAM (OPUS_PSEUDOSTACK_SIZE bytes per
+                thread for THREADSAFE mode, once in total for NONTHREADSAFE mode).
 
         config OPUS_PSEUDOSTACK_PSRAM_ONLY
             bool "PSRAM only (fail if unavailable)"
@@ -171,8 +191,8 @@ menu "Opus Audio Codec"
             bool "Internal RAM only"
             help
                 Never use PSRAM for pseudostack. Only use internal RAM.
-                Uses 120KB+ of internal RAM per thread (THREADSAFE mode) or
-                120KB total (NONTHREADSAFE mode).
+                Uses OPUS_PSEUDOSTACK_SIZE bytes of internal RAM per thread
+                (THREADSAFE mode) or once in total (NONTHREADSAFE mode).
 
     endchoice
 
