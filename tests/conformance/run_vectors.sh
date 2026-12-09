@@ -69,8 +69,8 @@ check_one() {
 
     if [ -n "$OUT_BYTES" ]; then
         local whole="$TMP/$base.${ch}ch.whole.sw"
-        if ! "$DECODE" "$ch" "$bit" "$whole" > /dev/null 2>&1; then
-            echo "FAIL: decode $base (ch=$ch, whole packet)" > "$result"
+        if ! "$DECODE" "$ch" "$bit" "$whole" > "$result.log" 2>&1; then
+            { echo "FAIL: decode $base (ch=$ch, whole packet)"; cat "$result.log"; } > "$result"
         elif cmp -s "$whole" "$out"; then
             echo "PASS" > "$result"
         else
@@ -79,6 +79,7 @@ check_one() {
                 cmp "$whole" "$out" 2>&1 | head -1
             } > "$result"
         fi
+        rm -f "$result.log"
         return 0
     fi
 
