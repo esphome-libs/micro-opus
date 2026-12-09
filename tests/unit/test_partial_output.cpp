@@ -558,6 +558,15 @@ void test_conceal_chunked() {
           "conceal_loss of a non-2.5 ms span => INPUT_INVALID");
     check(written == 0 && decoder.get_pending_bytes() == 0,
           "refused conceal_loss outputs nothing and leaves nothing pending");
+
+    // A span so long that rounding it up to 20 ms units would wrap size_t is refused too
+    const size_t quantum = SAMPLE_RATE / 400;  // 2.5 ms
+    const size_t huge = (SIZE_MAX / quantum) * quantum;
+    result = decoder.conceal_loss(out.data(), out.size(), huge, written);
+    check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
+          "conceal_loss of a span near SIZE_MAX => INPUT_INVALID");
+    check(written == 0 && decoder.get_pending_bytes() == 0,
+          "refused huge conceal_loss outputs nothing and leaves nothing pending");
 }
 
 // Both decoders refuse buffers below one frame

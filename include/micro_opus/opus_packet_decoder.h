@@ -379,6 +379,15 @@ private:
     /// @brief Drop the packet in flight and its pending output, keeping the buffers
     void reset_unit();
 
+    /// @brief Output bytes of the next unit to decode: a frame of the packet in flight, or a
+    /// conceal_loss() unit (the last of which may be shorter)
+    size_t next_unit_bytes() const {
+        if (this->is_plc_ && this->next_frame_ + 1U == this->frame_count_) {
+            return this->plc_last_samples_ * this->output_frame_bytes();
+        }
+        return this->frame_out_bytes_;
+    }
+
     /// @brief Bytes in one output frame
     size_t output_frame_bytes() const {
         return static_cast<size_t>(this->pcm_format_.num_channels()) *

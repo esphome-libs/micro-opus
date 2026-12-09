@@ -302,7 +302,9 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     // here: chunked, it would fail only at its last unit, after audio was already output.
     const uint32_t rate = this->pcm_format_.sample_rate();
     const size_t unit_samples = rate / PLC_UNITS_PER_SECOND;
-    const size_t units = (frame_size_samples + unit_samples - 1) / unit_samples;
+    // Ceiling division that can't wrap, so a huge span still fails the limit check
+    const size_t units =
+        frame_size_samples / unit_samples + ((frame_size_samples % unit_samples != 0) ? 1U : 0U);
     if (frame_size_samples % (rate / OPUS_QUANTA_PER_SECOND) != 0 || units > UINT16_MAX) {
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
@@ -347,7 +349,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
 
         size_t samples_written = 0;
         OpusPacketResult result = OPUS_PACKET_DECODER_SUCCESS;
-        if (room >= this->frame_out_bytes_) {
+        if (room >= this->next_unit_bytes()) {
             // The frame fits: decode straight into the caller's buffer.
             result = this->decode_one_frame(packet, packet_len, output + bytes_written,
                                             room / bytes_per_frame, samples_written);
@@ -359,6 +361,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
             bytes_written += samples_written * bytes_per_frame;
         } else {
             // Only part fits: decode into hold_, and the top of the loop copies out what fits.
+            // hold_ is sized for a full unit, so it is reused for every unit of the packet.
             if (!ensure_buffer(this->hold_, this->hold_capacity_, this->frame_out_bytes_)) {
                 bytes_written = 0;
                 this->reset_unit();
