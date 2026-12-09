@@ -109,16 +109,23 @@ enum OggOpusResult : int8_t {
  *       any resources. Allocation is deferred to decode() and staged as the
  *       stream is parsed: the OggDemuxer buffers on the first call, OpusHead when
  *       the header is parsed, and the Opus decoder state once audio decoding
- *       begins. For mono/stereo the libopus decoder state is created on the first
- *       audio packet; for multistream it is created when OpusHead is parsed.
+ *       begins. For multistream the libopus decoder state is created by the first
+ *       decode() call after the headers, before it reads any audio; for mono/stereo
+ *       it is created on the first audio packet.
  *
  *       **While allocating**: Any of these early decode() calls may return
  *       OGG_OPUS_ALLOCATION_FAILED if memory allocation fails (PSRAM or internal
  *       RAM). The decoder leaves that resource uninitialized, and subsequent
- *       calls retry the allocation.
+ *       calls retry the allocation. A multistream state allocation failure
+ *       consumes no input (bytes_consumed is 0), so the retry loses no audio. A
+ *       mono/stereo one discards the audio packet that call read, so each failed
+ *       attempt loses another packet.
  *
- *       **Subsequent calls**: Once allocation succeeds, decode() will never
- *       return OGG_OPUS_ALLOCATION_FAILED again for that stream.
+ *       **Subsequent calls**: Once the decoder state is allocated, a multistream
+ *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
+ *       stream still can when a packet needs a buffer larger than any so far: a
+ *       packet holding more than one Opus frame, or one that doesn't fit the
+ *       output buffer. That packet, or what is left of it, is discarded too.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -184,8 +191,8 @@ public:
      *                 1 = mono, 2 = stereo. The Opus decoder handles mixing/duplication.
      *
      * @note This constructor is guaranteed not to fail. Resource allocation is
-     *       deferred to decode(), where any of the early calls can return
-     *       OGG_OPUS_ALLOCATION_FAILED if memory allocation fails.
+     *       deferred to decode(), which can return OGG_OPUS_ALLOCATION_FAILED if
+     *       memory allocation fails (see the class-level Lazy Allocation note).
      *
      * @note CRC Validation: When enabled, all Ogg pages are validated
      *       using CRC32 checksums as recommended by RFC 3533. Disabling CRC
@@ -229,18 +236,25 @@ public:
      * @return OggOpusResult result code
      *         - 0 (OGG_OPUS_OK): Success (check samples_decoded to see if you got samples)
      *         - Negative values: Error occurred
-     *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed (during stream
-     *             initialization or, for mono/stereo, on the first audio packet)
+     *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed: while setting
+     *             up the stream (multistream on the first call after the headers,
+     *             mono/stereo on the first audio packet), or for mono/stereo on a later
+     *             packet that needs a larger buffer. See the class-level Lazy
+     *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream
      *           - OGG_OPUS_DECODE_*: Opus decode errors (see OggOpusResult enum)
      *
-     * @note **Lazy Allocation**: The early decode() calls allocate internal
-     *       resources (~128KB total, preferring PSRAM on ESP32) as the stream is
-     *       parsed: the demuxer first, then the Opus decoder state once audio
-     *       decoding begins (deferred to the first audio packet for mono/stereo).
-     *       If an allocation fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves
-     *       that resource uninitialized; subsequent calls retry until it succeeds.
+     * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
+     *       total, preferring PSRAM on ESP32) as the stream is parsed: the demuxer
+     *       first, then the Opus decoder state once audio decoding begins
+     *       (deferred to the first audio packet for mono/stereo). For mono/stereo, a
+     *       later packet that needs a larger buffer allocates too. If an allocation
+     *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
+     *       uninitialized; subsequent calls retry until it succeeds (for
+     *       mono/stereo, the packet that call read is discarded; see the
+     *       class-level Lazy Allocation note). Advance the input by bytes_consumed
+     *       before retrying, as after any call.
      *
      * @note **Parameter Validation**: input may be null only when input_len is 0. The output
      *       pointer may be null during header parsing but not once decoding begins.
@@ -337,9 +351,10 @@ public:
     size_t get_required_output_buffer_size() const;
 
     /**
-     * @brief Check if the OpusHead header has been parsed
+     * @brief Check if the stream headers have been parsed
      *
-     * @return true if header is parsed and decoder is initialized
+     * @return true once OpusHead and OpusTags are parsed; audio decoding (and, for
+     *         multistream, the decoder state allocation) begins on the next decode()
      */
     bool is_initialized() const;
 
@@ -410,7 +425,8 @@ private:
     OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
                              size_t& samples_decoded);
 
-    // Opus decoder creation helper
+    // Set up the decoder backend for the parsed OpusHead. decode() calls it once the headers are
+    // done and before it reads any audio, so a failure consumes no input and is retried.
     OggOpusResult create_opus_decoder(uint8_t output_channels);
 
     // Stream through OpusTags using get_next_data() to avoid internal buffering
@@ -516,6 +532,10 @@ private:
 
     // A packet has output left to write; no input is read until it clears
     bool packet_in_flight_{false};
+
+    // The backend for the current stream is set up (decode() does it once the headers are parsed,
+    // retrying until it succeeds). Separate from the backend pointers, which survive reset().
+    bool backend_ready_{false};
 
     // RFC 7845 Section 4: Track header packets
     bool has_seen_opus_head_{false};

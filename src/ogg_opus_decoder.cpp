@@ -43,6 +43,12 @@
 
 namespace micro_opus {
 
+#ifdef MICRO_OPUS_TEST_HOOKS
+namespace test_hooks {
+int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
+}  // namespace test_hooks
+#endif
+
 namespace {
 // RFC 3533: Invalid/unknown granule position (-1 in two's complement)
 constexpr uint64_t INVALID_GRANULE_POSITION = 0xFFFFFFFFFFFFFFFFULL;
@@ -268,14 +274,9 @@ OggOpusResult OggOpusDecoder::handle_opus_head_packet(const uint8_t* packet_data
         return OGG_OPUS_INPUT_INVALID;
     }
 
-    // Determine output channel count: use configured value or file's channel count
+    // Determine output channel count: use configured value or file's channel count. The decoder
+    // backend is set up later, by decode() once the headers are done (see there).
     output_channels_ = (channels_ != 0) ? channels_ : opus_head_->channel_count;
-
-    // Create Opus decoder
-    OggOpusResult decoder_result = create_opus_decoder(output_channels_);
-    if (decoder_result != OGG_OPUS_OK) {
-        return decoder_result;
-    }
 
     state_ = STATE_EXPECT_OPUS_TAGS;
     return OGG_OPUS_OK;
@@ -456,7 +457,7 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
 
     // Mono/stereo: the packet decoder supports partial output
     if (packet_decoder_ == nullptr) {
-        // Unreachable in STATE_DECODING: create_opus_decoder() always sets one backend.
+        // Unreachable: decode() sets up a backend before reading any audio packet.
         return OGG_OPUS_NOT_INITIALIZED;
     }
     if (nb_samples <= 0) {
@@ -679,6 +680,7 @@ void OggOpusDecoder::reset() {
     // The multistream state is re-initialized from the next OpusHead; until then neither backend
     // is active.
     opus_ms_decoder_ = nullptr;
+    backend_ready_ = false;
 
     if (ogg_demuxer_) {
         ogg_demuxer_->reset();
@@ -800,6 +802,17 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
     // general).
     if (eos_seen_) {
         return OGG_OPUS_INPUT_INVALID;
+    }
+
+    // Set up the decoder backend once the headers are parsed, before the demuxer reads the first
+    // audio packet. A multistream allocation failure then consumes no input, so the next call
+    // retries it and loses nothing.
+    if (state_ == STATE_DECODING && !backend_ready_) {
+        OggOpusResult decoder_result = create_opus_decoder(output_channels_);
+        if (decoder_result != OGG_OPUS_OK) {
+            return decoder_result;
+        }
+        backend_ready_ = true;
     }
 
     // Lazy allocation: create demuxer on first use
