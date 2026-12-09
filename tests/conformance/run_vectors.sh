@@ -9,7 +9,9 @@
 # Usage: run_vectors.sh <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate] [out_bytes]
 #   tmpdir    defaults to the current directory (scratch .sw files land in $PWD if omitted).
 #   rate      defaults to 48000 (all RFC 8251 vectors are 48 kHz).
-#   out_bytes decodes through an output buffer of that many bytes (partial output).
+#   out_bytes decodes through an output buffer of that many bytes (partial output) and requires
+#             the result byte-identical to a whole-packet decode. That decode is what
+#             conformance_vectors checks against the reference, so opus_compare is skipped.
 set -uo pipefail
 
 if [ "$#" -lt 3 ]; then
@@ -61,6 +63,21 @@ for ch in 1 2; do
             continue
         fi
 
+        if [ -n "$OUT_BYTES" ]; then
+            whole="$TMP/$base.${ch}ch.whole.sw"
+            if ! "$DECODE" "$ch" "$bit" "$whole"; then
+                echo "FAIL: decode $base (ch=$ch, whole packet)"
+                fail=1
+            elif cmp -s "$whole" "$out"; then
+                passed=$((passed + 1))
+            else
+                echo "FAIL: $base (ch=$ch) partial output differs from the whole-packet decode"
+                cmp "$whole" "$out" 2>&1 | head -1
+                fail=1
+            fi
+            continue
+        fi
+
         # Pass if the decode matches EITHER the stereo (.dec) or mono (m.dec) reference. Try .dec
         # first and short-circuit on success (opus_compare's FFT is the slow part); only fall back to
         # m.dec if .dec fails. Capture opus_compare's output so the weighted-error detail is shown
@@ -89,5 +106,9 @@ for ch in 1 2; do
     done
 done
 
-echo "Conformance: $passed comparisons passed"
+if [ -n "$OUT_BYTES" ]; then
+    echo "Partial output: $passed decodes byte-identical to the whole-packet decode"
+else
+    echo "Conformance: $passed comparisons passed"
+fi
 exit $fail

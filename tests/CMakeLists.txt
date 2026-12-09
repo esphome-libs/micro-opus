@@ -138,7 +138,7 @@ if(NOT WIN32)
                 ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(conformance_vectors PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 
-    # The same vectors through a 100-byte output buffer, so every packet takes several calls.
+    # The same vectors through a 100-byte output buffer, byte-compared with a whole-packet decode.
     add_test(NAME conformance_vectors_partial
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/conformance/run_vectors.sh
                 $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>

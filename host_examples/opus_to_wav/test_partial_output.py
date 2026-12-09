@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check opus_to_wav's small-output-buffer decodes against its whole-buffer decode.
 
-Decodes every .opus file (tests/data by default) with the default buffer, then with each --output-frames and
---chunk-size combination, and requires byte-identical WAV files. Files the decoder
+Decodes every .opus file (tests/data by default) with a buffer that holds any packet,
+then with each --output-frames and --chunk-size combination, and requires
+byte-identical WAV files. Files the decoder
 rejects cleanly are skipped; crashes, sanitizer reports, timeouts, or comparing
 nothing fail the run.
 
@@ -18,6 +19,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Reference output buffer: 120 ms at 48 kHz, the largest Opus packet, so every packet is
+# decoded whole (opus_to_wav's own default is smaller)
+WHOLE_PACKET_FRAMES = 5760
 DEFAULT_DATA_DIR = os.path.join(HERE, "..", "..", "tests", "data")
 SANITIZER_MARKERS = ("Sanitizer", "runtime error:")
 # opus_to_wav's own messages for an input it rejects
@@ -81,7 +85,8 @@ def main():
         for path in files:
             name = os.path.basename(path)
             ref_wav = os.path.join(tmp, "ref.wav")
-            status, output = run(args.decoder, [path, ref_wav], args.timeout)
+            status, output = run(args.decoder, ["--output-frames", str(WHOLE_PACKET_FRAMES),
+                                                path, ref_wav], args.timeout)
             if status == "rejected":
                 print("skip  %s: the decoder rejects it" % name)
                 skipped += 1
