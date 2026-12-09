@@ -396,9 +396,10 @@ private:
     OggOpusResult open_packet_window(size_t packet_samples, int64_t granule_pos, bool is_eos,
                                      bool is_last_on_page);
 
-    // Write the packet in flight within its visible range; packet_data is nullptr when resuming
-    OggOpusResult emit_audio(const uint8_t* packet_data, size_t packet_len, uint8_t* output,
-                             size_t output_size, size_t& samples_decoded);
+    // Write the packet in flight within its visible range. first_piece_bytes is what the packet's
+    // first decode already wrote to the start of output (0 when resuming).
+    OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
+                             size_t& samples_decoded);
 
     // Opus decoder creation helper
     OggOpusResult create_opus_decoder(uint8_t output_channels);

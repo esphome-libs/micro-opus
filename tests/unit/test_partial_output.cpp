@@ -500,6 +500,60 @@ void test_trim_ends_at_buffer_boundary() {
     check(consumed == 0 && samples == 0, "the end-of-stream rejection outputs nothing");
 }
 
+// A packet that fails to decode leaves pre-skip and granule tracking untouched, so the rest of
+// the stream decodes exactly as if the packet were absent
+void test_failed_packet_keeps_bookkeeping() {
+    std::printf("A failed packet leaves pre-skip and granule tracking untouched\n");
+    std::vector<std::vector<uint8_t>> frames = encode_frames(4);
+    if (frames.empty()) {
+        return;
+    }
+    // Code 1 (two 10 ms CELT frames, so 960 samples) with an odd payload: the TOC is valid but
+    // the framing is not, so the decode fails
+    std::vector<std::vector<uint8_t>> with_bad = {{0xF1, 0x00, 0x00, 0x00}};
+    with_bad.insert(with_bad.end(), frames.begin(), frames.end());
+    const std::vector<uint8_t> stream = build_ogg_stream(with_bad, FRAME_SAMPLES, 0);
+
+    const size_t whole_bytes = static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t);
+    const std::vector<int16_t> reference =
+        decode_stream(build_ogg_stream(frames, FRAME_SAMPLES, 0), whole_bytes, 0, "reference");
+
+    const size_t sizes[] = {whole_bytes, 100};
+    for (size_t buffer_bytes : sizes) {
+        micro_opus::OggOpusDecoder decoder;
+        std::vector<uint8_t> out(buffer_bytes);
+        std::vector<int16_t> pcm;
+        size_t pos = 0;
+        size_t errors = 0;
+        size_t iterations = 0;
+        while (pos < stream.size() || decoder.get_pending_samples() > 0) {
+            if (++iterations > MAX_ITERATIONS) {
+                check(false, "decode after a failed packet terminates");
+                return;
+            }
+            size_t consumed = 0;
+            size_t samples = 0;
+            const size_t available = stream.size() - pos;
+            auto result = decoder.decode(available > 0 ? stream.data() + pos : nullptr, available,
+                                         out.data(), out.size(), consumed, samples);
+            if (result != micro_opus::OGG_OPUS_OK) {
+                ++errors;
+                if (errors > 1 || consumed == 0) {
+                    check(false, "only the bad packet fails, and it is consumed");
+                    return;
+                }
+            }
+            pos += consumed;
+            append_pcm(pcm, out, samples * CHANNELS * sizeof(int16_t));
+        }
+        check(errors == 1, "the bad packet reports an error");
+        same_pcm(reference, pcm,
+                 buffer_bytes == whole_bytes
+                     ? "failed packet, whole buffer: rest matches the reference"
+                     : "failed packet, 100-byte buffer: rest matches the reference");
+    }
+}
+
 // Corrupt packets fail at any buffer size and leave the decoder usable
 void test_corrupt_packet() {
     std::printf("Corrupt packets at both buffer sizes\n");
@@ -550,6 +604,7 @@ int main() {
     test_below_one_frame();
     test_trim_ends_at_buffer_boundary();
     test_corrupt_packet();
+    test_failed_packet_keeps_bookkeeping();
 
     if (g_failures > 0) {
         std::printf("\nFAILED: %d check(s)\n", g_failures);

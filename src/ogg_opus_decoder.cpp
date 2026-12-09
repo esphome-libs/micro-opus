@@ -65,7 +65,7 @@ const size_t MAX_OPUS_PACKET_SIZE = 61440;  // Maximum per RFC 7845
 // This prevents memory exhaustion attacks
 const size_t MAX_OPUS_TAGS_SIZE = 125829120;
 
-// Stack scratch for decoded samples that gapless end trimming drops (any size >= one frame)
+// Stack scratch for decoded samples that are dropped (any size >= one frame)
 constexpr size_t DISCARD_SCRATCH_BYTES = 256;
 
 // RFC 7845 Section 5.2: Minimum OpusTags size
@@ -88,6 +88,23 @@ OggOpusResult map_packet_decoder_result(OpusPacketResult result) {
         default:
             return OGG_OPUS_DECODE_ERROR;
     }
+}
+
+// Decode and drop the rest of the packet in flight
+OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder) {
+    uint8_t discard[DISCARD_SCRATCH_BYTES];
+    while (packet_decoder.get_pending_bytes() > 0) {
+        size_t discarded_bytes = 0;
+        OpusPacketResult packet_result =
+            packet_decoder.decode(nullptr, 0, discard, sizeof(discard), discarded_bytes);
+        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            return packet_result;
+        }
+        if (discarded_bytes == 0) {
+            break;  // No progress is possible; avoid spinning
+        }
+    }
+    return OPUS_PACKET_DECODER_SUCCESS;
 }
 }  // namespace
 
@@ -419,14 +436,26 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
         // Malformed packet
         return OGG_OPUS_DECODE_ERROR;
     }
+    // Decode the first piece before the stream bookkeeping, so a packet that fails to decode
+    // leaves pre-skip and granule tracking as they were
+    const size_t usable = (output_size / frame_bytes) * frame_bytes;
+    size_t first_piece_bytes = 0;
+    OpusPacketResult packet_result =
+        packet_decoder_->decode(packet_data, packet_len, output, usable, first_piece_bytes);
+    if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+        return map_packet_decoder_result(packet_result);
+    }
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
     if (window_result != OGG_OPUS_OK) {
+        // Drop the rest of the rejected packet so the next one starts clean (a failed decode
+        // clears it too, so the result doesn't matter)
+        static_cast<void>(discard_pending(*packet_decoder_));
         return window_result;
     }
     window_pos_ = 0;
     packet_in_flight_ = true;
-    return emit_audio(packet_data, packet_len, output, output_size, samples_decoded);
+    return emit_audio(first_piece_bytes, output, output_size, samples_decoded);
 }
 
 OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t granule_pos,
@@ -519,9 +548,8 @@ OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t 
     return OGG_OPUS_OK;
 }
 
-OggOpusResult OggOpusDecoder::emit_audio(const uint8_t* packet_data, size_t packet_len,
-                                         uint8_t* output, size_t output_size,
-                                         size_t& samples_decoded) {
+OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* output,
+                                         size_t output_size, size_t& samples_decoded) {
     samples_decoded = 0;
 
     const size_t frame_bytes = output_channels_ * sizeof(int16_t);
@@ -531,25 +559,8 @@ OggOpusResult OggOpusDecoder::emit_audio(const uint8_t* packet_data, size_t pack
     const size_t usable = (output_size / frame_bytes) * frame_bytes;
 
     size_t written = 0;
-    bool first_pull = packet_data != nullptr;
-    while (usable - written >= frame_bytes) {
-        if (!first_pull && packet_decoder_->get_pending_bytes() == 0) {
-            break;  // The packet is spent
-        }
-        size_t pulled_bytes = 0;
-        OpusPacketResult packet_result =
-            packet_decoder_->decode(first_pull ? packet_data : nullptr, first_pull ? packet_len : 0,
-                                    output + written, usable - written, pulled_bytes);
-        first_pull = false;
-        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            packet_in_flight_ = false;
-            samples_decoded = 0;
-            return map_packet_decoder_result(packet_result);
-        }
-        if (pulled_bytes == 0) {
-            break;  // No progress is possible; avoid spinning
-        }
-
+    size_t pulled_bytes = first_piece_bytes;
+    for (;;) {
         // Keep the part inside the visible range; a piece entirely outside it is overwritten by
         // the next pull.
         const size_t piece_lo = window_pos_;
@@ -564,19 +575,29 @@ OggOpusResult OggOpusDecoder::emit_audio(const uint8_t* packet_data, size_t pack
             }
             written += (keep_hi - keep_lo) * frame_bytes;
         }
+
+        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0) {
+            break;  // The buffer is full or the packet is spent
+        }
+        pulled_bytes = 0;
+        OpusPacketResult packet_result =
+            packet_decoder_->decode(nullptr, 0, output + written, usable - written, pulled_bytes);
+        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            packet_in_flight_ = false;
+            return map_packet_decoder_result(packet_result);
+        }
+        if (pulled_bytes == 0) {
+            break;  // No progress is possible; avoid spinning
+        }
     }
 
     // If the buffer filled exactly where end trimming starts, drop the trimmed tail now so
     // packet_in_flight_ agrees with get_pending_samples().
     if (window_pos_ >= window_hi_) {
-        uint8_t discard[DISCARD_SCRATCH_BYTES];
-        while (packet_decoder_->get_pending_bytes() > 0) {
-            size_t discarded_bytes = 0;
-            OpusPacketResult packet_result =
-                packet_decoder_->decode(nullptr, 0, discard, sizeof(discard), discarded_bytes);
-            if (packet_result != OPUS_PACKET_DECODER_SUCCESS || discarded_bytes == 0) {
-                break;  // Leave it pending; the next call drains it as before
-            }
+        OpusPacketResult packet_result = discard_pending(*packet_decoder_);
+        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            packet_in_flight_ = false;
+            return map_packet_decoder_result(packet_result);
         }
     }
 
@@ -744,7 +765,7 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
 
     // Pending output goes out before any more input is read
     if (packet_in_flight_) {
-        return emit_audio(nullptr, 0, output, output_size, samples_decoded);
+        return emit_audio(0, output, output_size, samples_decoded);
     }
 
     // RFC 7845 Section 3: Enforce end of stream validation
