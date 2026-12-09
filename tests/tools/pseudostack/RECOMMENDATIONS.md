@@ -50,8 +50,9 @@ packet. That copy grows linearly with duration x rate x channels (120 ms of 48 k
 45 KB). Two ways to avoid most of it:
 
 - **Decoding:** give the wrapper an output buffer of 20 ms or less. It then decodes one Opus frame
-  at a time (and, with the chunked PLC from b96d32a, conceals in 20 ms units too). The ceiling
-  becomes a 60 ms SILK frame, which can't be split: 29 KB instead of 60 KB.
+  at a time (and conceals in 20 ms units too). The ceiling becomes a 60 ms SILK frame, which
+  can't be split: 29 KB instead of 60 KB. Splitting a packet soft-clips each frame separately,
+  so audio beyond full scale can differ slightly from a whole-packet decode.
 - **Encoding:** use frames of 20 ms or less: 55 KB stereo instead of 104 KB.
 
 ## Native task stack (on top of the pseudostack)

@@ -84,7 +84,7 @@ Contains custom SILK codec headers with Xtensa optimizations:
 
 ### Thread Safety (THREADSAFE_PSEUDOSTACK)
 
-- **Per-thread pseudostack**: Each thread gets its own buffer (configurable; default 52KB fixed-point, 120KB floating-point)
+- **Per-thread pseudostack**: Each thread gets its own buffer (configurable; default 53,248 bytes fixed-point, 120,000 floating-point)
 - **Zero overhead**: Direct `_Thread_local` variable access, same as global variables
 - **Lazy allocation**: Buffer allocated on first `ALLOC_STACK` call per thread
 - **Automatic cleanup**: pthread TLS destructor frees buffer when threads exit

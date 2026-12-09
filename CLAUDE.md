@@ -57,7 +57,7 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 
 1. **Upstream submodule is never modified** - All customizations via patches
 2. **Staging build system** - Copies opus to `build/opus-staged/`, applies patches, builds from there
-3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread working memory (default 52KB fixed-point, 120KB floating-point)
+3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread working memory (default 53,248 bytes fixed-point, 120,000 floating-point)
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
 5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
    time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
@@ -66,7 +66,7 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 ## Configuration (Kconfig)
 
 - **Allocation mode**: THREADSAFE_PSEUDOSTACK (default), NONTHREADSAFE_PSEUDOSTACK, USE_ALLOCA
-- **Pseudostack size**: 16-240KB (24KB minimum floating-point); default 52KB fixed-point, 120KB floating-point. Measured sizes per use are in the Kconfig help
+- **Pseudostack size**: 16,384-240,000 bytes (24,576 minimum floating-point); default 53,248 fixed-point, 120,000 floating-point. Measured sizes per use are in the Kconfig help
 - **Memory placement**: Prefer PSRAM/internal, or strict PSRAM-only/internal-only
 - **Floating-point**: Enabled by default for ESP32/ESP32-S3
 
