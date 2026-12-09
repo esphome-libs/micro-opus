@@ -159,9 +159,14 @@ public:
  *
  * @note Lazy Allocation: The constructor always succeeds and does not allocate. The libopus decoder
  *       state is allocated on the first decode() (or conceal_loss()) call, preferring PSRAM on
- * ESP32 per the OPUS_STATE_MEMORY_PREFERENCE Kconfig. If allocation fails, that call returns
+ *       ESP32 per the OPUS_STATE_MEMORY_PREFERENCE Kconfig. If allocation fails, that call returns
  *       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED and the decoder stays uninitialized; later
- * calls retry. Once allocation succeeds it does not recur.
+ *       calls retry.
+ *
+ * @note Memory: Allocations live until the decoder is destroyed. reset() keeps them, so a decoder
+ *       reused across streams allocates only when something needs more than before: the state
+ *       after a switch from mono to stereo, or, with an output buffer smaller than one Opus frame,
+ *       the holding buffers (see get_pending_bytes()). To release the memory, destroy the decoder.
  *
  * @note Channels: mono and stereo only (Opus channel mapping family 0). A raw stream provides no
  *       channel mapping table, which multistream (> 2 channels) decoding would require.
@@ -232,10 +237,24 @@ public:
     ///
     /// Clears the libopus decoder's internal history (the state carried between consecutive
     /// packets), the required-output-bytes counter, and any pending output. The configured sample
-    /// rate and channel count, and the allocated buffers, are preserved, so the next decode() does
-    /// not re-allocate or return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (unless the decoder
-    /// was never initialized). To fully release memory, destroy the instance.
+    /// rate, channel count and output gain, and the allocated memory, are preserved, so the next
+    /// decode() does not re-allocate or return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (unless
+    /// the decoder was never initialized). To release the memory, destroy the instance.
     void reset();
+
+    /// @brief Reset for a new stream with a different sample rate or channel count
+    ///
+    /// As reset(), and also changes the output format; get_pcm_format() reports it at once. The
+    /// libopus state is re-initialized for the new format on the next decode() (or
+    /// conceal_loss()), in the existing memory when it is large enough: only a switch from mono to
+    /// stereo on a decoder that has never decoded stereo grows it, so only that call can return
+    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the state. (With an output buffer smaller
+    /// than one Opus frame, the holding buffers grow as they would for any larger frame.) The
+    /// output gain is kept.
+    ///
+    /// @param sample_rate Output sample rate in Hz; same values as the constructor
+    /// @param channels Output channel count: 1 (mono) or 2 (stereo)
+    void reset(uint32_t sample_rate, uint8_t channels);
 
     // ========================================
     // Configuration
@@ -248,8 +267,8 @@ public:
     /// field, so it defaults to 0 (unity gain); it exists so a container parser like OggOpusDecoder
     /// can forward the header value.
     ///
-    /// Takes effect on the next decoder allocation, or immediately if the decoder already exists.
-    /// The gain is preserved across reset() (libopus keeps it through OPUS_RESET_STATE).
+    /// Takes effect on the next decoder initialization, or immediately if the decoder already
+    /// exists. The gain is preserved across both reset() overloads.
     ///
     /// @param output_gain Output gain in Q7.8 dB units (0 = unity gain)
     void set_output_gain(int16_t output_gain);
@@ -360,7 +379,8 @@ private:
     // Decode Pipeline
     // ========================================
 
-    /// @brief Create the libopus decoder state on first use (lazy allocation)
+    /// @brief Initialize the libopus decoder state on first use, allocating (or growing) its memory
+    /// as needed
     OpusPacketResult ensure_decoder();
 
     /// @brief Write the packet in flight frame by frame until the buffer or the packet ends
@@ -405,10 +425,13 @@ private:
 
     // Pointer fields
 
-    // libopus decoder handle (created lazily on first decode; nullptr until then)
+    // libopus decoder, initialized in decoder_state_ for the current format; nullptr until the
+    // first decode() and after reset(sample_rate, channels)
     OpusDecoder* opus_decoder_{nullptr};
 
-    // Owned, lazily allocated with the OPUS_STATE heap preference (so not unique_ptr)
+    // Owned, lazily allocated with the OPUS_STATE heap preference (so not unique_ptr). Kept across
+    // reset(); grown only when a stream needs more.
+    void* decoder_state_{nullptr};   // libopus decoder state (opus_decoder_get_size() bytes)
     uint8_t* packet_copy_{nullptr};  // Multi-frame packet in flight
     uint8_t* hold_{nullptr};         // Decoded Opus frame the caller's buffer could not take
 
@@ -417,6 +440,7 @@ private:
     // Output byte count (all channels) the last packet needs
     size_t required_output_bytes_{0};
 
+    size_t decoder_state_capacity_{0};
     size_t packet_copy_capacity_{0};
     size_t packet_len_{0};
     size_t hold_capacity_{0};

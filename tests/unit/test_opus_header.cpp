@@ -165,6 +165,17 @@ int main() {
 
         auto too_many = make_opus_head_family1(9, 9, 0, {0, 1, 2, 3, 4, 5, 6, 7, 8});  // > 8 ch
         expect_result("family1 > 8 channels", too_many, micro_opus::OPUS_HEADER_INVALID_CHANNELS);
+
+        // stream_count + coupled_count (the stream channels) is capped at 255
+        auto max_streams = make_opus_head_family1(1, 255, 0, {0});  // exactly 255
+        expect_result("family1 255 stream channels", max_streams, micro_opus::OPUS_HEADER_OK);
+        auto over_streams = make_opus_head_family1(1, 255, 255, {0});  // 510
+        expect_result("family1 > 255 stream channels", over_streams,
+                      micro_opus::OPUS_HEADER_INVALID_MAPPING);
+        auto over_streams_255 = over_streams;
+        over_streams_255[18] = 255;  // Channel mapping family byte: family 255
+        expect_result("family255 > 255 stream channels", over_streams_255,
+                      micro_opus::OPUS_HEADER_INVALID_MAPPING);
     }
 
     if (g_failures == 0) {

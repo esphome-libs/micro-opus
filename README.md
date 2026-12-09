@@ -200,6 +200,8 @@ Multistream streams (more than two channels) still need a buffer of `get_require
 | Task stack | ~4KB beyond the task's own use | ~20KB for a floating-point encoder that uses SILK or hybrid mode |
 | Pending output | One Opus frame + one packet | Only with an output buffer smaller than one Opus frame |
 
+Both decoders allocate on first use and keep their memory until destroyed. `reset()` reuses it for the next stream, even one with a different channel count or layout, so decoding another stream of the same kind allocates nothing; memory grows only when a stream needs more than any before it, and then stays at that size (a stream with many multistream channels keeps its larger state after `reset()`). Destroy the decoder to free it.
+
 ### Pseudostack Sizing
 
 `CONFIG_OPUS_PSEUDOSTACK_SIZE` sets the pseudostack. These sizes are the measured peak plus about 10% headroom, on any ESP32 chip, and cover every sample rate, complexity, bitrate, FEC setting and packet loss:
