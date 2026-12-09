@@ -49,10 +49,10 @@ def frame_x10(ms):
 
 def case_init(r):
     kind = "KIND_ENCODE" if r["kind"] == "enc" else "KIND_DECODE"
-    return ("{%s, %s, %s, %s, %d, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s}" % (
+    return ("{%s, %s, %s, %s, %d, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d}" % (
         kind, r["fs"], r["ch"], APP_C[r["app"]], frame_x10(r["frame_ms"]), r["complexity"],
         r["bitrate"], MODE_C[r["mode"]], BW_C[r["bandwidth"]], r["fec"], r["dtx"], r["cbr"],
-        r["out_fs"], r["out_ch"], LOSS_C[r["loss"]]))
+        r["out_fs"], r["out_ch"], LOSS_C[r["loss"]], frame_x10(r.get("dec_buf_ms") or "0")))
 
 
 def argmax_by(rows, kind, group_cols):

@@ -803,6 +803,16 @@ const char* csv_header() {
 
 void csv_line(char* out, size_t out_size, const char* variant, const Case& c, const Result& r) {
     static const char* const LOSS[] = {"none", "plc", "fec"};
+    // A libopus assertion message can contain commas; keep it one CSV field
+    char fatal[96] = "-";
+    if (r.fatal_msg != nullptr && r.fatal_msg[0] != '\0') {
+        snprintf(fatal, sizeof(fatal), "%s", r.fatal_msg);
+        for (char* p = fatal; *p != '\0'; ++p) {
+            if (*p == ',' || *p == '\n') {
+                *p = ';';
+            }
+        }
+    }
     snprintf(
         out, out_size,
         "%s,%s,%u,%u,%s,%u.%u,%u,%ld,%s,%s,%u,%u,%u,%u,%u,%s,%s,%u,%u,%u,%u,%u,%u,%u,%d,%s,%u.%u",
@@ -815,8 +825,7 @@ void csv_line(char* out, size_t out_size, const char* variant, const Case& c, co
         static_cast<unsigned>(r.painted), static_cast<unsigned>(r.exact),
         static_cast<unsigned>(r.verified), static_cast<unsigned>(r.aux_hwm),
         static_cast<unsigned>(r.task_stack), static_cast<unsigned>(r.calls),
-        static_cast<unsigned>(r.elapsed_ms), r.opus_error,
-        (r.fatal_msg != nullptr && r.fatal_msg[0] != '\0') ? r.fatal_msg : "-", c.dec_buf_x10 / 10U,
+        static_cast<unsigned>(r.elapsed_ms), r.opus_error, fatal, c.dec_buf_x10 / 10U,
         c.dec_buf_x10 % 10U);
 }
 
