@@ -111,6 +111,11 @@ micro_opus_add_unit_test(test_silent_channels)   # OggOpusDecoder channel mappin
 micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunked buffering
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
+micro_opus_add_unit_test(test_alloc_retry)       # Multistream allocation failure is retryable
+
+# Compile the fault-injection hooks (src/test_hooks.h) into this host build only; test_alloc_retry
+# uses them. The ESP-IDF component and the host examples never define this.
+target_compile_definitions(micro_opus PRIVATE MICRO_OPUS_TEST_HOOKS)
 
 # ==============================================================================
 # Floating-point library for the partial-output test
