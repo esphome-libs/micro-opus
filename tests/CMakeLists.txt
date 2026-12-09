@@ -112,6 +112,49 @@ micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunke
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 
 # ==============================================================================
+# Floating-point library for the partial-output test
+#
+# The host library is fixed point only, but the ESP32-S3 defaults to floating point, where
+# opus_decode() converts through a float copy and soft-clips. test_partial_output also runs against
+# this floating-point build of the same staged sources, so the float partial-output and
+# concealment paths stay byte-identical too.
+# ==============================================================================
+
+set(MICRO_OPUS_STAGED ${CMAKE_CURRENT_BINARY_DIR}/micro-opus/opus-staged)
+opus_get_sources(${MICRO_OPUS_STAGED})
+set(MICRO_OPUS_FLOAT_SOURCES
+    ${OPUS_BASE_SOURCES} ${OPUS_DECODER_SOURCES} ${OPUS_ENCODER_SOURCES} ${CELT_SOURCES}
+    ${SILK_BASE_SOURCES} ${SILK_FLOAT_SOURCES}
+    ${MICRO_OPUS_ROOT}/src/opus_header.cpp
+    ${MICRO_OPUS_ROOT}/src/ogg_opus_decoder.cpp
+    ${MICRO_OPUS_ROOT}/src/opus_packet_decoder.cpp)
+if(OPUS_ALLOCATION_MODE STREQUAL "THREADSAFE_PSEUDOSTACK")
+    list(APPEND MICRO_OPUS_FLOAT_SOURCES ${MICRO_OPUS_ROOT}/patches/thread_local_stack.c)
+endif()
+add_library(micro_opus_float STATIC ${MICRO_OPUS_FLOAT_SOURCES})
+target_include_directories(micro_opus_float PUBLIC
+    ${MICRO_OPUS_STAGED}/include ${MICRO_OPUS_ROOT}/include)
+target_include_directories(micro_opus_float PRIVATE
+    ${MICRO_OPUS_STAGED} ${MICRO_OPUS_STAGED}/celt ${MICRO_OPUS_STAGED}/silk
+    ${MICRO_OPUS_STAGED}/silk/float ${MICRO_OPUS_ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/micro-opus)
+target_include_directories(micro_opus_float BEFORE PRIVATE ${MICRO_OPUS_ROOT}/patches)
+opus_set_common_definitions(micro_opus_float)
+opus_set_optimization_flags(micro_opus_float)
+_opus_configure_host_allocation(micro_opus_float)
+# The 1 s concealment reference in test_partial_output is one opus_decode(NULL) call, whose float
+# copy alone is 384 KB at 48 kHz stereo.
+target_compile_definitions(micro_opus_float PRIVATE
+    FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX GLOBAL_STACK_SIZE=524288)
+find_package(Threads REQUIRED)
+target_link_libraries(micro_opus_float PUBLIC micro_ogg_demuxer PRIVATE Threads::Threads m)
+
+add_executable(test_partial_output_float unit/test_partial_output.cpp)
+target_link_libraries(test_partial_output_float PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_partial_output_float)
+add_test(NAME test_partial_output_float COMMAND test_partial_output_float)
+set_tests_properties(test_partial_output_float PROPERTIES LABELS unit)
+
+# ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
 #
 # These use shell drivers, so they are gated to non-Windows hosts. The unit tests above run

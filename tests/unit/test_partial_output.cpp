@@ -71,13 +71,16 @@ std::vector<std::vector<uint8_t>> encode_frames(int count) {
         ++g_failures;
         return frames;
     }
-    // CBR keeps every frame's configuration identical, as the repacketizer requires.
+    // CBR at a fixed bandwidth keeps every frame's configuration identical, as the repacketizer
+    // requires. (The floating-point encoder's tonality analysis would otherwise narrow this sine
+    // to super-wideband partway through.)
     // OPUS_SET_* expand to libopus control macros that cast C-style internally (opus_defines.h);
     // silence -Wold-style-cast for these vendored-macro calls.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(96000));
     opus_encoder_ctl(enc, OPUS_SET_VBR(0));
+    opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_FULLBAND));
 #pragma GCC diagnostic pop
 
     std::vector<int16_t> pcm;
