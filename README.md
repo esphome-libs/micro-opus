@@ -215,6 +215,9 @@ Multistream streams (more than two channels) still need a buffer of `get_require
 - Encoding and decoding on the same thread share one pseudostack: size it for the larger of the two, not their sum. Each thread that calls Opus gets its own.
 - Floating-point builds copy the int16 PCM to float on the pseudostack, so long frames and large output buffers cost more there. With an output buffer of 20 ms or less, the decoder works one Opus frame at a time and needs about half; splitting a packet that way soft-clips each frame separately, so audio beyond full scale can differ slightly from a whole-packet decode.
 - Opus does not bounds-check the pseudostack: a buffer that is too small corrupts the memory after it rather than failing cleanly.
+- The defaults (53248 fixed-point, 120000 floating-point) cover every mono and stereo configuration above; multistream (more than two channels) was not measured. The minimums are 16384 in fixed point (decodes any stream) and 24576 in floating point (decodes 20 ms packets).
+- If you turn on floating point in a project configured in fixed point, check this value: ESP-IDF versions that save defaults as set values keep 53248, which is too small for most floating-point encoding.
+- In `USE_ALLOCA` mode the same allocations go on the calling task's stack, so add these sizes to that task's stack instead.
 
 ### Thread-Safe Architecture
 
