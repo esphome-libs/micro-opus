@@ -8,6 +8,10 @@
 
 "exact" (the verified pointer high-water mark) is used wherever it is set; rows without
 verification fall back to the painted HWM.
+
+Rows with status opus_error are configurations libopus rejects and are skipped. Rows with status
+overflow (the case needed more than the whole probe buffer) or fatal mean the run is incomplete:
+report flags them, and device-cases / spot-cases refuse to run.
 """
 import csv
 import sys
@@ -27,17 +31,32 @@ BW_C = {"auto": "OPUS_AUTO", "nb": "OPUS_BANDWIDTH_NARROWBAND", "mb": "OPUS_BAND
 LOSS_C = {"none": "LOSS_NONE", "plc": "LOSS_PLC", "fec": "LOSS_FEC"}
 
 
-def load(path):
+# path -> {"overflow": n, "fatal": n} for runs with incomplete measurements
+INCOMPLETE = {}
+
+
+def load(path, strict=False):
     rows = []
+    bad = defaultdict(int)
     with open(path) as f:
         for r in csv.DictReader(f):
-            if r.get("status") != "ok":
+            status = r.get("status")
+            if status in ("overflow", "fatal"):
+                bad[status] += 1
+            if status != "ok":
                 continue
             r["hwm"] = int(r["exact"]) if r["verified"] == "1" else int(r["painted"])
             r["task_stack"] = int(r["task_stack"])
             r["dec_buf_ms"] = r.get("dec_buf_ms") or "0.0"
             r["ms"] = r.get("ms") or "0"
             rows.append(r)
+    if bad:
+        INCOMPLETE[path] = dict(bad)
+        sys.stderr.write("WARNING: %s has %s; those configurations are missing from every "
+                         "maximum (rerun with a bigger probe buffer)\n"
+                         % (path, ", ".join("%d %s" % (n, s) for s, n in sorted(bad.items()))))
+        if strict:
+            sys.exit(1)
     return rows
 
 
@@ -72,7 +91,7 @@ def argmax_by(rows, kind, group_cols):
 def device_cases(paths):
     chosen = {}
     for p in paths:
-        rows = load(p)
+        rows = load(p, strict=True)
         for r in argmax_by(rows, "enc", ["ms", "ch", "fs", "frame_ms"]).values():
             chosen[key(r)] = r
         for r in argmax_by(rows, "dec", ["ms", "out_ch", "out_fs", "frame_ms"]).values():
@@ -142,7 +161,7 @@ def table(rows, kind, row_cols, col_col, val="hwm"):
 def spot_cases(paths):
     chosen = {}
     for p in paths:
-        rows = load(p)
+        rows = load(p, strict=True)
         for r in argmax_by(rows, "enc", ["ms", "ch"]).values():
             chosen[key(r)] = r
         for r in argmax_by(rows, "dec", ["ms", "out_ch"]).values():
@@ -175,6 +194,10 @@ def report(paths):
     for p in paths:
         for r in load(p):
             by_variant.setdefault(group_name(r), []).append(r)
+    for p, bad in sorted(INCOMPLETE.items()):
+        print("> **Incomplete: %s** has %s. Those configurations needed more than the probe "
+              "buffer and are missing from the maxima below.\n"
+              % (p, ", ".join("%d %s rows" % (n, s) for s, n in sorted(bad.items()))))
 
     print("## Worst case per variant (KB = 1024 bytes)\n")
     print("| variant | encode mono | encode stereo | decode mono out | decode stereo out |"
