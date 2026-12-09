@@ -72,6 +72,7 @@ rather than failing. The fetch script pulls the RFC 8251 set by default; overrid
 | `test_silent_channels` | `OggOpusDecoder`: channel mapping family 1 with a silent channel (value 255) |
 | `test_chunked` | `OggOpusDecoder`: reassembling a real multi-page stream fed 64 bytes at a time |
 | `test_partial_output` | Both decoders: small output buffers match a whole-packet decode byte for byte |
+| `test_reset` | Both decoders: reused across `reset()` (formats, layouts, mid-packet), each stream matches a new decoder |
 | `conformance_vectors` | Patched libopus: official vectors decoded by us vs reference decodes (`opus_compare`) |
 | `conformance_vectors_partial` | The same vectors through a 100-byte output buffer, byte-compared with a whole-packet decode |
 

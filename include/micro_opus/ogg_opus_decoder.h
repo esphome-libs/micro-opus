@@ -118,7 +118,15 @@ enum OggOpusResult : int8_t {
  *       calls retry the allocation.
  *
  *       **Subsequent calls**: Once allocation succeeds, decode() will never
- *       return OGG_OPUS_ALLOCATION_FAILED again unless reset() is called.
+ *       return OGG_OPUS_ALLOCATION_FAILED again for that stream.
+ *
+ *       **Across reset()**: Allocations live until the decoder is destroyed.
+ *       reset() keeps them, and the next stream reuses them, so decoding the
+ *       same kind of stream again allocates nothing. Memory grows only when a
+ *       later stream needs more than any before it (mono then stereo, or a
+ *       multistream layout with more streams), and only then can decode()
+ *       return OGG_OPUS_ALLOCATION_FAILED after reset(). To release the memory,
+ *       destroy the decoder.
  *
  * Usage:
  * 1. Create decoder instance (constructor always succeeds)
@@ -339,13 +347,14 @@ public:
      * @brief Reset the decoder state
      *
      * Resets all internal state, allowing the decoder to be reused for a new
-     * stream. The OggDemuxer and its buffers are preserved for reuse, but the
-     * Opus decoder state is dropped and rebuilt from the next stream's OpusHead.
-     * Because of that rebuild, a subsequent decode() can still return
-     * OGG_OPUS_ALLOCATION_FAILED (for mono/stereo, on the first audio packet).
+     * stream, which may have a different channel count or channel mapping. All
+     * allocated memory is kept: the demuxer's buffers, the parsed header, and
+     * the Opus decoder state, which the next stream's OpusHead sets up again in
+     * place. A subsequent decode() allocates, and so can return
+     * OGG_OPUS_ALLOCATION_FAILED, only if the new stream needs more memory than
+     * any stream before it.
      *
-     * @note Preserves the demuxer's allocated buffers for efficiency. To fully
-     *       release memory, destroy the decoder instance.
+     * @note To release the memory, destroy the decoder instance.
      */
     void reset();
 
@@ -439,9 +448,15 @@ private:
 
     // Opus decode backends. Only one is active at a time, selected by channel mapping family:
     // - packet_decoder_ for channel_mapping == 0 (mono/stereo), via the raw-packet decoder
-    // - opus_ms_decoder_ for channel_mapping != 0 (multistream with a channel mapping table)
+    // - opus_ms_decoder_ for channel_mapping != 0 (multistream with a channel mapping table);
+    //   nullptr whenever the current stream is not multistream
+    // Both are kept across reset(), so a stream of the other kind leaves one idle.
     std::unique_ptr<OpusPacketDecoder> packet_decoder_;
-    OpusMSDecoder* opus_ms_decoder_{nullptr};
+    OpusMSDecoder* opus_ms_decoder_{nullptr};  // Points into ms_state_ once initialized
+
+    // Multistream decoder memory (OPUS_STATE heap preference), kept across reset() and grown only
+    // for a stream with more streams or coupled streams than any before it
+    void* ms_state_{nullptr};
 
     // --- 64-bit members ---
 
@@ -462,6 +477,9 @@ private:
 
     // Required output buffer size for the last audio packet (in bytes)
     size_t last_required_buffer_bytes_{0};
+
+    // Bytes allocated at ms_state_
+    size_t ms_state_capacity_{0};
 
     // Packet in flight, in samples per channel: visible range [window_lo_, window_hi_) and the
     // samples pulled from the Opus decoder so far

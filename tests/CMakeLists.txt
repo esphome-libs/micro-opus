@@ -110,6 +110,7 @@ micro_opus_add_unit_test(test_raw_packet)        # OpusPacketDecoder round-trip 
 micro_opus_add_unit_test(test_silent_channels)   # OggOpusDecoder channel mapping family 1 (255)
 micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunked buffering
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
+micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
 
 # ==============================================================================
 # Floating-point library for the partial-output test

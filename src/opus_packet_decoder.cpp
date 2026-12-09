@@ -18,17 +18,8 @@
 
 #include "micro_opus/opus_packet_decoder.h"
 
+#include "decoder_memory.h"
 #include "opus.h"
-
-#ifdef ESP_PLATFORM
-#include <cstdio>
-// <cstdio> goes first: ESP-IDF's newlib stdio.h wrapper uses #include_next, which -Wpedantic
-// rejects unless the wrapper is first entered from a system header (esp_err.h includes it too).
-#include "esp_heap_caps.h"
-#include "sdkconfig.h"
-#else
-#include <cstdlib>
-#endif
 
 #include <algorithm>
 #include <climits>
@@ -49,34 +40,6 @@ constexpr int MAX_FRAMES_PER_PACKET = 48;
 constexpr uint32_t PLC_UNITS_PER_SECOND = 50U;
 constexpr uint32_t OPUS_QUANTA_PER_SECOND = 400U;
 
-// Same Kconfig memory preference as the libopus decoder state (patches/custom_support.h)
-void* decoder_buffer_alloc(size_t size) {
-#ifdef ESP_PLATFORM
-#if defined(CONFIG_OPUS_STATE_PREFER_INTERNAL)
-    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#elif defined(CONFIG_OPUS_STATE_PSRAM_ONLY)
-    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#elif defined(CONFIG_OPUS_STATE_INTERNAL_ONLY)
-    return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#else
-    // CONFIG_OPUS_STATE_PREFER_PSRAM and the default
-    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#endif
-#else
-    return malloc(size);
-#endif
-}
-
-void decoder_buffer_free(void* ptr) {
-#ifdef ESP_PLATFORM
-    heap_caps_free(ptr);
-#else
-    free(ptr);
-#endif
-}
-
 }  // namespace
 
 // ============================================================================
@@ -89,10 +52,10 @@ OpusPacketDecoder::OpusPacketDecoder(uint32_t sample_rate, uint8_t channels) {
 }
 
 OpusPacketDecoder::~OpusPacketDecoder() {
-    if (this->opus_decoder_ != nullptr) {
-        opus_decoder_destroy(this->opus_decoder_);
-        this->opus_decoder_ = nullptr;
-    }
+    // opus_decoder_ points into decoder_state_, which ensure_decoder() allocated itself
+    this->opus_decoder_ = nullptr;
+    decoder_buffer_free(this->decoder_state_);
+    this->decoder_state_ = nullptr;
     decoder_buffer_free(this->packet_copy_);
     this->packet_copy_ = nullptr;
     decoder_buffer_free(this->hold_);
@@ -103,6 +66,16 @@ void OpusPacketDecoder::reset() {
     if (this->opus_decoder_ != nullptr) {
         opus_decoder_ctl(this->opus_decoder_, OPUS_RESET_STATE);
     }
+    this->required_output_bytes_ = 0;
+    this->reset_unit();
+}
+
+void OpusPacketDecoder::reset(uint32_t sample_rate, uint8_t channels) {
+    this->pcm_format_.sample_rate_ = sample_rate;
+    this->pcm_format_.num_channels_ = channels;
+    // The next decode() initializes the libopus state for the new format, in the existing
+    // allocation when it is large enough. Initializing also clears the inter-packet history.
+    this->opus_decoder_ = nullptr;
     this->required_output_bytes_ = 0;
     this->reset_unit();
 }
@@ -120,18 +93,11 @@ void OpusPacketDecoder::reset_unit() {
 }
 
 bool OpusPacketDecoder::ensure_buffer(uint8_t*& buffer, size_t& capacity, size_t needed) {
-    if (capacity >= needed) {
-        return true;
-    }
-    uint8_t* grown = static_cast<uint8_t*>(decoder_buffer_alloc(needed));
-    if (grown == nullptr) {
-        return false;
-    }
     // Contents are not kept: hold_ only grows when empty, and packet_copy_ is rewritten after.
-    decoder_buffer_free(buffer);
-    buffer = grown;
-    capacity = needed;
-    return true;
+    void* raw = buffer;
+    const bool ok = decoder_buffer_ensure(raw, capacity, needed);
+    buffer = static_cast<uint8_t*>(raw);
+    return ok;
 }
 
 size_t OpusPacketDecoder::get_pending_bytes() const {
@@ -179,7 +145,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
 
     const size_t bytes_per_frame = this->output_frame_bytes();
     if (bytes_per_frame == 0) {
-        // Zero channels; let opus_decoder_create() report it
+        // Zero channels; let ensure_decoder() report it
         return this->ensure_decoder();
     }
     if (output_size_bytes < bytes_per_frame) {
@@ -447,18 +413,27 @@ OpusPacketResult OpusPacketDecoder::ensure_decoder() {
         return OPUS_PACKET_DECODER_SUCCESS;
     }
 
-    int error = 0;
-    this->opus_decoder_ =
-        opus_decoder_create(static_cast<opus_int32>(this->pcm_format_.sample_rate()),
-                            static_cast<int>(this->pcm_format_.num_channels()), &error);
-    if (this->opus_decoder_ == nullptr) {
-        // OPUS_BAD_ARG means an unsupported sample rate or channel count was given to the
-        // constructor; anything else (e.g. OPUS_ALLOC_FAIL) is an out-of-memory condition.
-        return (error == OPUS_BAD_ARG) ? OPUS_PACKET_DECODER_ERROR_INPUT_INVALID
-                                       : OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+    // What opus_decoder_create() does, but with an allocation that outlives reset(): the state
+    // is sized for the channel count, and kept (re-initialized in place) while it is big enough.
+    const int channels = static_cast<int>(this->pcm_format_.num_channels());
+    const int state_bytes = opus_decoder_get_size(channels);
+    if (state_bytes <= 0) {
+        // Not 1 or 2 channels
+        return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
+    if (!decoder_buffer_ensure(this->decoder_state_, this->decoder_state_capacity_,
+                               static_cast<size_t>(state_bytes))) {
+        return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+    }
+    OpusDecoder* decoder = static_cast<OpusDecoder*>(this->decoder_state_);
+    if (opus_decoder_init(decoder, static_cast<opus_int32>(this->pcm_format_.sample_rate()),
+                          channels) != OPUS_OK) {
+        // An unsupported sample rate (the channel count passed above)
+        return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
+    }
+    this->opus_decoder_ = decoder;
 
-    // Apply any gain set before allocation (e.g. a forwarded OpusHead output_gain).
+    // Apply any gain set before initialization (e.g. a forwarded OpusHead output_gain).
     // Unity gain (0) is the libopus default, so skip the ctl.
     if (this->output_gain_ != 0) {
         // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h), which we

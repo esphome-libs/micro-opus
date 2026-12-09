@@ -52,6 +52,9 @@ const size_t MIN_OPUS_HEAD_SIZE_WITH_MAPPING = 21;
 constexpr size_t OPUS_HEAD_CHANNEL_MAPPING_OFFSET = 10;  // channel_mapping field
 constexpr size_t OPUS_HEAD_STREAM_COUNT_OFFSET = 11;     // stream_count field (if mapping != 0)
 constexpr size_t OPUS_HEAD_COUPLED_COUNT_OFFSET = 12;    // coupled_count field (if mapping != 0)
+
+// RFC 7845 Section 5.1.1: stream_count + coupled_count (the decoded stream channels) is at most 255
+constexpr uint16_t MAX_STREAM_CHANNELS = 255;
 }  // namespace
 
 bool is_opus_head(const uint8_t* packet, size_t packet_len) {
@@ -157,6 +160,11 @@ OpusHeaderResult parse_opus_head(const uint8_t* packet, size_t packet_len, OpusH
         if (head.coupled_count > head.stream_count) {
             return OPUS_HEADER_INVALID_MAPPING;
         }
+        // The streams decode to stream_count + coupled_count channels, which RFC 7845 and
+        // libopus cap at 255. Checked here so a decoder never sizes state for such a layout.
+        if (static_cast<uint16_t>(head.stream_count) + head.coupled_count > MAX_STREAM_CHANNELS) {
+            return OPUS_HEADER_INVALID_MAPPING;
+        }
 
     } else {
         // Families 2-254 are reserved, family 255 is undefined/experimental
@@ -167,6 +175,11 @@ OpusHeaderResult parse_opus_head(const uint8_t* packet, size_t packet_len, OpusH
             return OPUS_HEADER_INVALID_MAPPING;
         }
         if (head.coupled_count > head.stream_count) {
+            return OPUS_HEADER_INVALID_MAPPING;
+        }
+        // The streams decode to stream_count + coupled_count channels, which RFC 7845 and
+        // libopus cap at 255. Checked here so a decoder never sizes state for such a layout.
+        if (static_cast<uint16_t>(head.stream_count) + head.coupled_count > MAX_STREAM_CHANNELS) {
             return OPUS_HEADER_INVALID_MAPPING;
         }
     }

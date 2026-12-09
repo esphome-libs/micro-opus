@@ -18,6 +18,7 @@
 
 #include "micro_opus/ogg_opus_decoder.h"
 
+#include "decoder_memory.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "opus.h"
 #include "opus_header.h"
@@ -177,21 +178,41 @@ OggOpusResult OggOpusDecoder::validate_granule_position(int64_t granule_pos, siz
 }
 
 OggOpusResult OggOpusDecoder::create_opus_decoder(uint8_t output_channels) {
-    int error = 0;
+    // A decoder reused after reset() keeps both backends' memory and sets up the one this stream
+    // uses in place; it allocates only for a stream that needs more than any before it.
     if (opus_head_->channel_mapping == 0) {
-        // Mono/stereo: delegate decoding to the raw-packet decoder. Construction never allocates or
-        // fails; the libopus state is created lazily on the first decode(), so an allocation
-        // failure surfaces on the first audio packet rather than here.
-        packet_decoder_ = std::make_unique<OpusPacketDecoder>(sample_rate_, output_channels);
+        // Mono/stereo: delegate decoding to the raw-packet decoder. Neither constructing it nor
+        // reconfiguring it allocates or fails; the libopus state is (re)initialized lazily on the
+        // first decode(), so an allocation failure surfaces on the first audio packet.
+        opus_ms_decoder_ = nullptr;
+        if (packet_decoder_) {
+            packet_decoder_->reset(sample_rate_, output_channels);
+        } else {
+            packet_decoder_ = std::make_unique<OpusPacketDecoder>(sample_rate_, output_channels);
+        }
         packet_decoder_->set_output_gain(opus_head_->output_gain);
     } else {
-        opus_ms_decoder_ = opus_multistream_decoder_create(
-            static_cast<opus_int32>(sample_rate_), output_channels, opus_head_->stream_count,
-            opus_head_->coupled_count, opus_head_->channel_mapping_table, &error);
-
-        if (error != OPUS_OK || !opus_ms_decoder_) {
+        // What opus_multistream_decoder_create() does, but into memory kept across reset(). The
+        // state size depends on the stream and coupled-stream counts.
+        opus_ms_decoder_ = nullptr;
+        const opus_int32 state_bytes =
+            opus_multistream_decoder_get_size(opus_head_->stream_count, opus_head_->coupled_count);
+        if (state_bytes <= 0) {
+            return OGG_OPUS_INPUT_INVALID;
+        }
+        if (!decoder_buffer_ensure(ms_state_, ms_state_capacity_,
+                                   static_cast<size_t>(state_bytes))) {
             return OGG_OPUS_ALLOCATION_FAILED;
         }
+        OpusMSDecoder* ms_decoder = static_cast<OpusMSDecoder*>(ms_state_);
+        if (opus_multistream_decoder_init(ms_decoder, static_cast<opus_int32>(sample_rate_),
+                                          output_channels, opus_head_->stream_count,
+                                          opus_head_->coupled_count,
+                                          opus_head_->channel_mapping_table) != OPUS_OK) {
+            // An unsupported sample rate or channel layout
+            return OGG_OPUS_INPUT_INVALID;
+        }
+        opus_ms_decoder_ = ms_decoder;
 
         if (opus_head_->output_gain != 0) {
             // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h), which
@@ -226,9 +247,14 @@ OggOpusResult OggOpusDecoder::handle_opus_head_packet(const uint8_t* packet_data
     }
     update_page_tracking(is_last_on_page);
 
-    // Lazy allocation: allocate OpusHead structure when needed
+    // Lazy allocation: allocate OpusHead structure when needed. A kept one (reused after
+    // reset()) is cleared: the parse fills only channel_count mapping entries, and a caller that
+    // fixes more output channels than the file has reads the rest, which must not come from an
+    // earlier stream.
     if (!opus_head_) {
         opus_head_ = std::make_unique<OpusHead>();
+    } else {
+        *opus_head_ = OpusHead{};
     }
 
     OpusHeaderResult header_result = parse_opus_head(packet_data, packet_len, *opus_head_);
@@ -397,12 +423,9 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     }
 
     // Multistream needs a whole-packet buffer: its self-delimited per-stream packets can't be
-    // split on frame boundaries through the public libopus API.
-    if (packet_decoder_ == nullptr) {
-        if (opus_ms_decoder_ == nullptr) {
-            // Unreachable in STATE_DECODING: create_opus_decoder() always sets one backend.
-            return OGG_OPUS_NOT_INITIALIZED;
-        }
+    // split on frame boundaries through the public libopus API. opus_ms_decoder_ is set only while
+    // the stream is multistream (packet_decoder_ may be left idle from an earlier stream).
+    if (opus_ms_decoder_ != nullptr) {
         if (nb_samples > 0 && output_size < last_required_buffer_bytes_) {
             return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
         }
@@ -432,6 +455,10 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     }
 
     // Mono/stereo: the packet decoder supports partial output
+    if (packet_decoder_ == nullptr) {
+        // Unreachable in STATE_DECODING: create_opus_decoder() always sets one backend.
+        return OGG_OPUS_NOT_INITIALIZED;
+    }
     if (nb_samples <= 0) {
         // Malformed packet
         return OGG_OPUS_DECODE_ERROR;
@@ -633,30 +660,29 @@ OggOpusDecoder::OggOpusDecoder(bool enable_crc, uint32_t sample_rate, uint8_t ch
 }
 
 OggOpusDecoder::~OggOpusDecoder() {
-    if (opus_ms_decoder_) {
-        opus_multistream_decoder_destroy(opus_ms_decoder_);
-        opus_ms_decoder_ = nullptr;
-    }
+    // opus_ms_decoder_ points into ms_state_, which create_opus_decoder() allocated itself
+    opus_ms_decoder_ = nullptr;
+    decoder_buffer_free(ms_state_);
+    ms_state_ = nullptr;
 
     // packet_decoder_, ogg_demuxer_, and opus_head_ are automatically cleaned up by unique_ptr
 }
 
 void OggOpusDecoder::reset() {
-    // Drop the mono/stereo backend; a new one is built on the next OpusHead with that stream's
-    // channel count and gain.
-    packet_decoder_.reset();
-
-    if (opus_ms_decoder_) {
-        opus_multistream_decoder_destroy(opus_ms_decoder_);
-        opus_ms_decoder_ = nullptr;
+    // Keep every allocation: the demuxer's buffers, OpusHead, the raw-packet decoder and the
+    // multistream state. The next OpusHead sets up the backend it needs in that memory, growing
+    // it only if the new stream needs more. Destroying the decoder is what frees memory.
+    if (packet_decoder_) {
+        packet_decoder_->reset();
     }
+
+    // The multistream state is re-initialized from the next OpusHead; until then neither backend
+    // is active.
+    opus_ms_decoder_ = nullptr;
 
     if (ogg_demuxer_) {
         ogg_demuxer_->reset();
     }
-
-    // Reset opus_head_ smart pointer
-    opus_head_.reset();
 
     state_ = STATE_EXPECT_OPUS_HEAD;
     // Note: sample_rate_ and channels_ are NOT reset - they are configuration values
