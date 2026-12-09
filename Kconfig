@@ -45,16 +45,17 @@ menu "Opus Audio Codec"
         range 24576 240000 if OPUS_FLOATING_POINT
         range 16384 240000
         default 120000 if OPUS_FLOATING_POINT
-        default 53248
+        default 57344
         depends on OPUS_THREADSAFE_PSEUDOSTACK || OPUS_NONTHREADSAFE_PSEUDOSTACK
         help
             Working memory Opus allocates from during each encode or decode
             call. Each thread that calls Opus gets its own buffer (THREADSAFE
             mode); encoding and decoding on one thread share it.
 
-            The defaults cover every mono and stereo configuration: 53248 in
-            fixed point, 120000 in floating point. Most uses need less; see
-            "Pseudostack Sizing" in the micro-opus README for measured sizes.
+            The defaults (57344 fixed point, 120000 floating point) cover
+            every mono and stereo use except fixed-point multistream encoding
+            with frames over 20 ms. Most uses need less; see "Pseudostack
+            Sizing" in the micro-opus README for measured sizes.
 
             Opus does not bounds-check this buffer: too small a size corrupts
             memory instead of reporting an error.

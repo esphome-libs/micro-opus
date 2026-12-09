@@ -13,7 +13,7 @@ An embedded-focused wrapper for the Opus audio codec. Designed as an ESP-IDF com
 - **Small output buffers**: Any output buffer of at least one frame (4 bytes for 16-bit stereo) works; larger packets are output across several calls. See [Small Output Buffers](#small-output-buffers)
 - **Xtensa DSP optimizations**: ~17-25% faster decoding on ESP32/ESP32-S3 (see [DSP Instructions](#xtensa-dsp-instructions))
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback
-- **Thread-safe**: A per-thread pseudostack (53,248 bytes fixed-point, 120,000 floating-point by default) enables concurrent usage with small task stacks
+- **Thread-safe**: A per-thread pseudostack (57,344 bytes fixed-point, 120,000 floating-point by default) enables concurrent usage with small task stacks
 - **Full Opus API**: Encoding, decoding, and multistream functionality
 
 ## Supported Targets
@@ -35,7 +35,7 @@ idf.py menuconfig
 ### Memory Allocation
 
 - **Allocation mode**: Thread-safe pseudostack (default), non-threadsafe pseudostack, or alloca
-- **Pseudostack size**: 16,384-240,000 bytes (24,576 minimum in floating point); default 53,248 fixed-point, 120,000 floating-point. See [Pseudostack Sizing](#pseudostack-sizing)
+- **Pseudostack size**: 16,384-240,000 bytes (24,576 minimum in floating point); default 57,344 fixed-point, 120,000 floating-point. See [Pseudostack Sizing](#pseudostack-sizing)
 
 ### Memory Placement
 
@@ -195,28 +195,32 @@ Multistream streams (more than two channels) still need a buffer of `get_require
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Pseudostack | 53,248 bytes (fixed-point) / 120,000 (floating-point) per thread by default | Working memory during encode/decode; see [Pseudostack Sizing](#pseudostack-sizing) |
+| Pseudostack | 57,344 bytes (fixed-point) / 120,000 (floating-point) per thread by default | Working memory during encode/decode; see [Pseudostack Sizing](#pseudostack-sizing) |
 | Encoder/decoder state | ~15-50KB per instance | Plus shared tables |
 | Task stack | ~4KB beyond the task's own use | ~20KB for a floating-point encoder that uses SILK or hybrid mode |
 | Pending output | One Opus frame + one packet | Only with an output buffer smaller than one Opus frame |
 
 ### Pseudostack Sizing
 
-`CONFIG_OPUS_PSEUDOSTACK_SIZE` sets the pseudostack. These sizes are the measured peak plus about 10% headroom, on ESP32, ESP32-S3 and ESP32-P4 (the chip makes no meaningful difference). They cover every sample rate, complexity, bitrate, FEC setting and packet loss:
+`CONFIG_OPUS_PSEUDOSTACK_SIZE` sets the pseudostack. These sizes are the measured peak plus about 10% headroom, swept on the host; the single-stream cases also ran on ESP32, ESP32-S3 and ESP32-P4, which match the host (the chip makes no meaningful difference). They cover every sample rate, complexity, bitrate, FEC setting and packet loss:
 
 | Use | Fixed-point | Floating-point |
 | --- | ----------- | -------------- |
 | Decode, output buffer of 20 ms or less | 16384 | 32768 |
 | Decode, output buffer holding a 120 ms packet | 16384 | 69632 |
+| Decode through the multistream API | 40960 | 69632 |
 | Encode mono, frames of 20 ms or less | 32768 | 36864 |
 | Encode stereo, frames of 20 ms or less | 49152 | 61440 |
-| Encode anything (120 ms frames, 48 kHz stereo) | 53248 | 120000 |
+| Encode anything (120 ms frames, 48 kHz stereo) | 57344 | 120000 |
+| Encode through the multistream API, frames of 20 ms or less | 53248 | 61440 |
+| Encode through the multistream API, any frames | 81920 | 120000 |
 
 - Encoding and decoding on the same thread share one pseudostack: size it for the larger of the two, not their sum. Each thread that calls Opus gets its own.
 - Floating-point builds copy the int16 PCM to float on the pseudostack, so long frames and large output buffers cost more there. With an output buffer of 20 ms or less, the decoder works one Opus frame at a time and needs about half; splitting a packet that way soft-clips each frame separately, so audio beyond full scale can differ slightly from a whole-packet decode.
 - Opus does not bounds-check the pseudostack: a buffer that is too small corrupts the memory after it rather than failing cleanly.
-- The defaults (53248 fixed-point, 120000 floating-point) cover every mono and stereo configuration above; multistream (more than two channels) was not measured. The minimums are 16384 in fixed point (decodes any stream) and 24576 in floating point (decodes 20 ms packets).
-- If you turn on floating point in a project configured in fixed point, check this value: ESP-IDF versions that save defaults as set values keep 53248, which is too small for most floating-point encoding.
+- Encoding frames over 20 ms needs more with a bigger packet buffer: `opus_encode()` sizes a pseudostack buffer from `max_data_bytes`, up to libopus's cap of 7656 bytes. The figures assume that cap; a 4000-byte buffer needs up to 3.6KB less.
+- The defaults (57344 fixed-point, 120000 floating-point) cover every row above except fixed-point multistream encoding with frames over 20 ms. Streams with more than two channels were not measured. The minimums are 16384 in fixed point (decodes any stream) and 24576 in floating point (decodes 20 ms packets).
+- If you turn on floating point in a project configured in fixed point, check this value: ESP-IDF versions that save defaults as set values keep 57344, which is too small for most floating-point encoding.
 - In `USE_ALLOCA` mode the same allocations go on the calling task's stack, so add these sizes to that task's stack instead.
 
 ### Thread-Safe Architecture

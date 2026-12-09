@@ -57,7 +57,7 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 
 1. **Upstream submodule is never modified** - All customizations via patches
 2. **Staging build system** - Copies opus to `build/opus-staged/`, applies patches, builds from there
-3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread working memory (default 53,248 bytes fixed-point, 120,000 floating-point)
+3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread working memory (default 57,344 bytes fixed-point, 120,000 floating-point)
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
 5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
    time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
@@ -66,7 +66,7 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 ## Configuration (Kconfig)
 
 - **Allocation mode**: THREADSAFE_PSEUDOSTACK (default), NONTHREADSAFE_PSEUDOSTACK, USE_ALLOCA
-- **Pseudostack size**: 16,384-240,000 bytes (24,576 minimum floating-point); default 53,248 fixed-point, 120,000 floating-point. Measured sizes per use are in the Kconfig help
+- **Pseudostack size**: 16,384-240,000 bytes (24,576 minimum floating-point); default 57,344 fixed-point, 120,000 floating-point. Measured sizes per use are in the README's Pseudostack Sizing section
 - **Memory placement**: Prefer PSRAM/internal, or strict PSRAM-only/internal-only
 - **Floating-point**: Enabled by default for ESP32/ESP32-S3
 
@@ -122,7 +122,7 @@ git add lib/opus
 ## Things to Watch Out For
 
 - **Never modify files in `lib/`** - Use patches instead
-- **Pseudostack overflow is unchecked** - An undersized `CONFIG_OPUS_PSEUDOSTACK_SIZE` corrupts memory instead of failing; size it from the Kconfig help table
+- **Pseudostack overflow is unchecked** - An undersized `CONFIG_OPUS_PSEUDOSTACK_SIZE` corrupts memory instead of failing; size it from the README's Pseudostack Sizing table
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,
