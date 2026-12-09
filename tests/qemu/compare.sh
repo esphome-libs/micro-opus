@@ -21,6 +21,7 @@
 #
 # The logs together must cover every decode exactly once: 2 per embedded vector
 # (the firmware's "vectors=N" line), so a shard that never ran is a failure.
+# Every log must carry that line, with the same count.
 #
 # Exits 77 (CTest "skip") when the firmware reported zero vectors (i.e. the
 # vectors were not fetched before building the firmware).
@@ -53,6 +54,7 @@ TMP="$3"
 shift 3
 mkdir -p "$TMP"
 
+fail=0
 vectors=""
 for log in "$@"; do
     if [ ! -f "$log" ]; then
@@ -64,14 +66,22 @@ for log in "$@"; do
         echo "Firmware embedded no vectors (run tests/fetch_vectors.sh before building). Skipping."
         exit 77
     fi
-    [ -n "$vectors" ] || vectors="$v"
+    if [ -z "$v" ]; then
+        echo "FAIL: QEMU log '$log' has no vectors=N line"
+        fail=1
+    elif [ -z "$vectors" ]; then
+        vectors="$v"
+    elif [ "$v" != "$vectors" ]; then
+        echo "FAIL: QEMU log '$log' reports vectors=$v, an earlier log vectors=$vectors"
+        fail=1
+    fi
 done
 
-# Phase 1: carve every log's PCM into one .sw file per decode, and list the
-# decodes in a manifest ("name ch status file"), in log order.
+# Phase 1: carve every log's PCM into one .sw file per decode ("<name>.ch<ch>.sw"
+# in TMP), and list the decodes in a manifest ("name ch status"), in log order.
+# The manifest holds no paths, so xargs can split it on whitespace below.
 manifest="$TMP/manifest"
 : > "$manifest"
-fail=0
 for log in "$@"; do
     pcm="${log}.pcm"
     if [ ! -f "$pcm" ]; then
@@ -88,7 +98,20 @@ for log in "$@"; do
                 ch=$(printf '%s\n' "$line" | sed -n 's/.*ch=\([0-9]*\).*/\1/p')
                 bytes=$(printf '%s\n' "$line" | sed -n 's/.*bytes=\([0-9]*\).*/\1/p')
                 status=$(printf '%s\n' "$line" | sed -n 's/.*status=\([a-z]*\).*/\1/p')
+                # Only ch=1 and ch=2 count, so 2N distinct (name, ch) pairs below can
+                # only be the complete set.
+                case "$ch" in
+                    1|2) ;;
+                    *)
+                        echo "FAIL: unexpected marker in '$log': $line"
+                        fail=1
+                        continue
+                        ;;
+                esac
                 out="$TMP/${name}.ch${ch}.sw"
+                # A result left by an interrupted earlier run must not stand in for
+                # this run's.
+                rm -f "$out.result"
                 : > "$out"
                 if [ "${bytes:-0}" -gt 0 ]; then
                     head -c "$bytes" <&3 > "$out"
@@ -100,7 +123,7 @@ for log in "$@"; do
                         continue
                     fi
                 fi
-                echo "$name $ch ${status:-ok} $out" >> "$manifest"
+                echo "$name $ch ${status:-ok}" >> "$manifest"
                 ;;
         esac
     done < "$log"
@@ -121,7 +144,8 @@ fi
 # Phase 2: compare each decode, JOBS at a time. Each writes its verdict (first
 # line PASS or FAIL) and any opus_compare output to "<file>.result".
 compare_one() {
-    local name="$1" ch="$2" status="$3" out="$4"
+    local name="$1" ch="$2" status="$3"
+    local out="$TMP/${name}.ch${ch}.sw"
     local result="${out}.result"
     if [ "$status" != "ok" ]; then
         echo "FAIL: on-device decode failed for $name (ch=$ch)" > "$result"
@@ -154,13 +178,19 @@ compare_one() {
     return 0
 }
 export -f compare_one
-export COMPARE VEC RATE
+export COMPARE VEC RATE TMP
 
-xargs -P "$JOBS" -L 1 bash -c 'compare_one "$@"' _ < "$manifest"
+# compare_one always returns 0, so a failure here is xargs itself (a bad -j, say)
+# or a worker that was killed.
+if ! xargs -P "$JOBS" -L 1 bash -c 'compare_one "$@"' _ < "$manifest"; then
+    echo "FAIL: the comparison jobs did not all run (xargs failed)"
+    fail=1
+fi
 
 # Phase 3: report in manifest order.
 passed=0
-while read -r name ch status out; do
+while read -r name ch status; do
+    out="$TMP/${name}.ch${ch}.sw"
     result="${out}.result"
     if [ -f "$result" ] && head -1 "$result" | grep -q "^PASS:"; then
         passed=$((passed + 1))

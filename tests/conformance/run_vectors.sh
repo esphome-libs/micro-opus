@@ -123,10 +123,13 @@ for ch in 1 2; do
     done
 done
 # -n 2 hands each job its (ch, bit) pair; one argument per line keeps paths with spaces intact.
-tr '\n' '\0' < "$jobs_list" | xargs -0 -n 2 -P "$JOBS" bash -c 'check_one "$@"' _
-
 fail=0
 passed=0
+# check_one always returns 0, so a failure here is xargs itself or a worker that was killed.
+if ! tr '\n' '\0' < "$jobs_list" | xargs -0 -n 2 -P "$JOBS" bash -c 'check_one "$@"' _; then
+    echo "FAIL: the decode-and-check jobs did not all run (xargs failed)"
+    fail=1
+fi
 for ch in 1 2; do
     for bit in "${bits[@]}"; do
         base="$(basename "$bit" .bit)"

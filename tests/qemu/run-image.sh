@@ -50,11 +50,18 @@ done
 SHARD_INDEX=""
 SHARD_COUNT=""
 if [ -n "$SHARD" ]; then
-    SHARD_INDEX="${SHARD%/*}"
-    SHARD_COUNT="${SHARD#*/}"
-    case "$SHARD_INDEX$SHARD_COUNT" in
-        ''|*[!0-9]*) echo "--shard expects I/N, got '$SHARD'" >&2; exit 2 ;;
+    case "$SHARD" in
+        */*) ;;
+        *) echo "--shard expects I/N, got '$SHARD'" >&2; exit 2 ;;
     esac
+    SHARD_INDEX="${SHARD%%/*}"
+    SHARD_COUNT="${SHARD#*/}"
+    # Each part on its own: an empty one would pass a check of the two together.
+    for part in "$SHARD_INDEX" "$SHARD_COUNT"; do
+        case "$part" in
+            ''|*[!0-9]*) echo "--shard expects I/N, got '$SHARD'" >&2; exit 2 ;;
+        esac
+    done
     if [ "$SHARD_COUNT" -lt 1 ] || [ "$SHARD_COUNT" -gt 255 ] || [ "$SHARD_INDEX" -ge "$SHARD_COUNT" ]; then
         echo "--shard I/N needs 0 <= I < N <= 255, got '$SHARD'" >&2
         exit 2
