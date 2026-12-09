@@ -412,7 +412,7 @@ private:
     size_t hold_pos_{0};  // Undelivered bytes are [hold_pos_, hold_end_)
     size_t hold_end_{0};
     size_t frame_out_bytes_{0};    // Output bytes per Opus frame of the packet in flight
-    size_t plc_frame_samples_{0};  // conceal_loss() frame size
+    size_t plc_frame_samples_{0};  // conceal_loss() samples per unit (the span in 20 ms units)
 
     // 16-bit fields
 

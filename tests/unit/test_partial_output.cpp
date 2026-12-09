@@ -401,6 +401,136 @@ void test_conceal_partial() {
     check(written == 0, "rejected conceal_loss clears bytes_written");
 }
 
+// Encode `count` packets of `frames_per_packet` 20 ms sine frames, SILK-only (VoIP, 16 kbps) or
+// CELT-only, so concealment runs after each codec.
+std::vector<std::vector<uint8_t>> encode_packets(int count, int frames_per_packet, bool silk) {
+    std::vector<std::vector<uint8_t>> packets;
+    int err = 0;
+    OpusEncoder* enc = opus_encoder_create(
+        static_cast<opus_int32>(SAMPLE_RATE), CHANNELS,
+        silk ? OPUS_APPLICATION_VOIP : OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
+    if (enc == nullptr || err != OPUS_OK) {
+        std::printf("  FAIL: opus_encoder_create returned %d\n", err);
+        ++g_failures;
+        return packets;
+    }
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+    opus_encoder_ctl(enc, OPUS_SET_BITRATE(silk ? 16000 : 96000));
+    if (silk) {
+        opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
+    }
+#pragma GCC diagnostic pop
+    const int packet_samples = FRAME_SAMPLES * frames_per_packet;
+    std::vector<int16_t> pcm;
+    std::vector<int16_t> packet_pcm;
+    std::vector<uint8_t> encoded(MAX_PACKET_BYTES);
+    for (int p = 0; p < count; ++p) {
+        packet_pcm.clear();
+        for (int f = 0; f < frames_per_packet; ++f) {
+            fill_sine(pcm, p * frames_per_packet + f);
+            packet_pcm.insert(packet_pcm.end(), pcm.begin(), pcm.end());
+        }
+        int len = opus_encode(enc, packet_pcm.data(), packet_samples, encoded.data(),
+                              static_cast<opus_int32>(encoded.size()));
+        if (len <= 0) {
+            std::printf("  FAIL: opus_encode returned %d\n", len);
+            ++g_failures;
+            break;
+        }
+        packets.emplace_back(encoded.begin(), encoded.begin() + len);
+    }
+    opus_encoder_destroy(enc);
+    return packets;
+}
+
+// conceal_loss() conceals a span longer than 20 ms in 20 ms units (to bound libopus's scratch).
+// The PCM must match one opus_decode(NULL) call over the whole span, at every buffer size,
+// including the packet decoded after the loss.
+void test_conceal_chunked() {
+    std::printf("Long concealment spans match one libopus PLC call\n");
+    struct Scenario {
+        const char* label;
+        bool silk;
+        int frames_per_packet;  // of the packets before the loss (sets libopus's frame size)
+        int span_frames;        // 20 ms frames concealed
+    };
+    const Scenario scenarios[] = {
+        {"CELT 20 ms, conceal 40 ms", false, 1, 2}, {"CELT 20 ms, conceal 120 ms", false, 1, 6},
+        {"SILK 60 ms, conceal 60 ms", true, 3, 3},  {"SILK 60 ms, conceal 120 ms", true, 3, 6},
+        {"SILK 20 ms, conceal 100 ms", true, 1, 5},
+    };
+    const size_t buffer_sizes[] = {0, 100, static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * 2};
+
+    for (const Scenario& s : scenarios) {
+        std::vector<std::vector<uint8_t>> packets = encode_packets(4, s.frames_per_packet, s.silk);
+        if (packets.size() != 4) {
+            return;
+        }
+        const int packet_samples = FRAME_SAMPLES * s.frames_per_packet;
+        const int span = FRAME_SAMPLES * s.span_frames;
+        const size_t max_samples = static_cast<size_t>(std::max(packet_samples, span)) * CHANNELS;
+
+        // Reference: raw libopus, packets 0-1, one PLC call for the span, then packets 3
+        std::vector<int16_t> reference;
+        {
+            int err = 0;
+            OpusDecoder* dec =
+                opus_decoder_create(static_cast<opus_int32>(SAMPLE_RATE), CHANNELS, &err);
+            std::vector<int16_t> out(max_samples);
+            for (int p : {0, 1, -1, 3}) {
+                int n = (p < 0)
+                            ? opus_decode(dec, nullptr, 0, out.data(), span, 0)
+                            : opus_decode(
+                                  dec, packets[static_cast<size_t>(p)].data(),
+                                  static_cast<opus_int32>(packets[static_cast<size_t>(p)].size()),
+                                  out.data(), packet_samples, 0);
+                check(n > 0, "reference decode succeeds");
+                if (n > 0) {
+                    reference.insert(reference.end(), out.begin(),
+                                     out.begin() + static_cast<ptrdiff_t>(n) * CHANNELS);
+                }
+            }
+            opus_decoder_destroy(dec);
+        }
+
+        for (size_t buffer_bytes : buffer_sizes) {
+            // 0: a buffer that holds the whole span (and every packet) in one call
+            const size_t size = (buffer_bytes == 0) ? max_samples * sizeof(int16_t) : buffer_bytes;
+            micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
+            std::vector<uint8_t> out(size);
+            std::vector<int16_t> pcm;
+            for (int p : {0, 1, -1, 3}) {
+                size_t written = 0;
+                auto result = (p < 0) ? decoder.conceal_loss(out.data(), out.size(),
+                                                             static_cast<size_t>(span), written)
+                                      : decoder.decode(packets[static_cast<size_t>(p)].data(),
+                                                       packets[static_cast<size_t>(p)].size(),
+                                                       out.data(), out.size(), written);
+                check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "wrapper call succeeds");
+                if (p < 0) {
+                    check(written + decoder.get_pending_bytes() ==
+                              static_cast<size_t>(span) * CHANNELS * sizeof(int16_t),
+                          "conceal_loss reports the whole span as written + pending");
+                }
+                append_pcm(pcm, out, written);
+                size_t guard = 0;
+                while (decoder.get_pending_bytes() > 0 && ++guard < MAX_ITERATIONS) {
+                    result = decoder.decode(nullptr, 0, out.data(), out.size(), written);
+                    if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written == 0) {
+                        check(false, "pending output makes progress");
+                        break;
+                    }
+                    append_pcm(pcm, out, written);
+                }
+            }
+            char label[96];
+            std::snprintf(label, sizeof(label), "%s, %zu-byte buffer", s.label, size);
+            same_pcm(reference, pcm, label);
+        }
+    }
+}
+
 // Both decoders refuse buffers below one frame
 void test_below_one_frame() {
     std::printf("Output buffers below one frame\n");
@@ -601,6 +731,7 @@ int main() {
     test_raw_packets(6);
 
     test_conceal_partial();
+    test_conceal_chunked();
     test_below_one_frame();
     test_trim_ends_at_buffer_boundary();
     test_corrupt_packet();

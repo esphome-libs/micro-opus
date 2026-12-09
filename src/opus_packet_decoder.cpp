@@ -282,12 +282,24 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
+    // Conceal in 20 ms units, like a multi-frame packet. One opus_decode() call for the whole span
+    // would size its scratch for all of it (a 120 ms stereo float copy is ~46 KB of pseudostack);
+    // libopus conceals in at most 20 ms steps internally anyway and applies no soft clipping to
+    // concealment, so the PCM is identical. Spans that aren't a whole number of 20 ms units (the
+    // valid frame sizes of 20 ms or less) stay one unit.
+    const size_t unit_samples = this->pcm_format_.sample_rate() / 50U;
+    size_t units = 1;
+    if (frame_size_samples > unit_samples && frame_size_samples % unit_samples == 0 &&
+        frame_size_samples / unit_samples <= static_cast<size_t>(MAX_FRAMES_PER_PACKET)) {
+        units = frame_size_samples / unit_samples;
+    }
+
     this->required_output_bytes_ = frame_size_samples * bytes_per_frame;
     this->is_plc_ = true;
-    this->plc_frame_samples_ = frame_size_samples;
-    this->frame_count_ = 1;
+    this->plc_frame_samples_ = frame_size_samples / units;
+    this->frame_count_ = static_cast<uint8_t>(units);
     this->next_frame_ = 0;
-    this->frame_out_bytes_ = this->required_output_bytes_;
+    this->frame_out_bytes_ = this->plc_frame_samples_ * bytes_per_frame;
     this->packet_len_ = 0;
 
     return this->emit(nullptr, 0, output, usable, bytes_written);
