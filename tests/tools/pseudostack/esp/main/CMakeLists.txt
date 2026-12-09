@@ -9,5 +9,5 @@ endif()
 if(DEFINED PROBE_SECONDS)
     # Seconds of speech and of music per case (default 1 + 1)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
-        PROBE_SPEECH_S=${PROBE_SECONDS}f PROBE_MUSIC_S=${PROBE_SECONDS}f)
+        PROBE_SPEECH_S=${PROBE_SECONDS} PROBE_MUSIC_S=${PROBE_SECONDS})
 endif()

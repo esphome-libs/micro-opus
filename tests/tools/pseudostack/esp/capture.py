@@ -52,7 +52,9 @@ with open(a.out + ".log", "w") as log, open(a.out + ".csv", "w") as csv:
                     print(f"{rows - 1} rows -> {a.out}.csv")
                     sys.exit(0 if line.startswith("PROBE_DONE") else 1)
                 if "Guru Meditation" in line or "abort()" in line or "Rebooting..." in line:
+                    # The board restarts the run after a crash; don't mix two runs in one CSV
                     print("CRASH: " + line, flush=True)
+                    sys.exit(3)
         if now - start > a.timeout or now - last > 600:
             print(f"timeout after {now - start:.0f} s ({rows} rows)")
             sys.exit(2)

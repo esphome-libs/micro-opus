@@ -64,6 +64,9 @@ constexpr size_t AUX_WANT = 64 * 1024;
 // hook itself push; the measured depth is counted from the hook's stack pointer.
 constexpr size_t PAINT_MARGIN = 512;
 constexpr uint8_t STACK_PAINT = 0x5A;
+// Left untouched at the bottom of the stack: FreeRTOS's 16-byte overflow canary (checked at every
+// context switch) and the 32-byte region of the optional end-of-stack watchpoint.
+constexpr size_t STACK_GUARD = 32;
 
 uint8_t* g_stack_lo = nullptr;
 uint8_t* g_paint_top = nullptr;
@@ -110,7 +113,7 @@ char* alloc_buffer(size_t want, size_t reserve, size_t& got, const char*& where)
 
 void worker(void* arg) {
     (void)arg;
-    g_stack_lo = pxTaskGetStackStart(nullptr);
+    g_stack_lo = pxTaskGetStackStart(nullptr) + STACK_GUARD;
 
     char variant[48];
     snprintf(variant, sizeof(variant), "%s-%s", CONFIG_IDF_TARGET, PROBE_ARITH);
@@ -148,8 +151,8 @@ void worker(void* arg) {
     probe::build_cases(PROBE_PROFILE, cases);
     probe::Options opt;
 #ifdef PROBE_SPEECH_S
-    opt.speech_s = PROBE_SPEECH_S;
-    opt.music_s = PROBE_MUSIC_S;
+    opt.speech_s = static_cast<float>(PROBE_SPEECH_S);
+    opt.music_s = static_cast<float>(PROBE_MUSIC_S);
 #endif
     opt.hooks.pre = stack_pre;
     opt.hooks.post = stack_post;
