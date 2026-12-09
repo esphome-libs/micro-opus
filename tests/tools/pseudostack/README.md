@@ -2,8 +2,8 @@
 
 Measures how much of the Opus pseudostack (`CONFIG_OPUS_PSEUDOSTACK_SIZE`) each encode and decode
 configuration really uses, on the host and on ESP32 targets. It is a measurement tool, not a
-test, and it needs no change to the component. [RECOMMENDATIONS.md](RECOMMENDATIONS.md) has the
-results it produced and the sizes derived from them.
+test, and it needs no change to the component. The sizes it measured are in the main README's
+Pseudostack Sizing section.
 
 Runs write to `results/`, which is git-ignored.
 

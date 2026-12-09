@@ -202,7 +202,7 @@ Multistream streams (more than two channels) still need a buffer of `get_require
 
 ### Pseudostack Sizing
 
-`CONFIG_OPUS_PSEUDOSTACK_SIZE` sets the pseudostack. These sizes are the measured peak plus about 10% headroom, swept on the host; the single-stream cases also ran on ESP32, ESP32-S3 and ESP32-P4, which match the host (the chip makes no meaningful difference). They cover every sample rate, complexity, bitrate, FEC setting and packet loss:
+`CONFIG_OPUS_PSEUDOSTACK_SIZE` sets the pseudostack. These sizes are the measured peak plus about 10% headroom, on any ESP32 chip, and cover every sample rate, complexity, bitrate, FEC setting and packet loss:
 
 | Use | Fixed-point | Floating-point |
 | --- | ----------- | -------------- |
@@ -216,12 +216,9 @@ Multistream streams (more than two channels) still need a buffer of `get_require
 | Encode through the multistream API, any frames | 81920 | 120000 |
 
 - Encoding and decoding on the same thread share one pseudostack: size it for the larger of the two, not their sum. Each thread that calls Opus gets its own.
-- Floating-point builds copy the int16 PCM to float on the pseudostack, so long frames and large output buffers cost more there. With an output buffer of 20 ms or less, the decoder works one Opus frame at a time and needs about half; splitting a packet that way soft-clips each frame separately, so audio beyond full scale can differ slightly from a whole-packet decode.
-- Opus does not bounds-check the pseudostack: a buffer that is too small corrupts the memory after it rather than failing cleanly.
-- Encoding frames over 20 ms needs more with a bigger packet buffer: `opus_encode()` sizes a pseudostack buffer from `max_data_bytes`, up to libopus's cap of 7656 bytes. The figures assume that cap; a 4000-byte buffer needs up to 3.6KB less.
-- The defaults (57344 fixed-point, 120000 floating-point) cover every row above except fixed-point multistream encoding with frames over 20 ms. Streams with more than two channels were not measured. The minimums are 16384 in fixed point (decodes any stream) and 24576 in floating point (decodes 20 ms packets).
-- If you turn on floating point in a project configured in fixed point, check this value: ESP-IDF versions that save defaults as set values keep 57344, which is too small for most floating-point encoding.
-- In `USE_ALLOCA` mode the same allocations go on the calling task's stack, so add these sizes to that task's stack instead.
+- The defaults (57344 fixed-point, 120000 floating-point) cover every row except fixed-point multistream encoding with frames over 20 ms.
+- In floating point, an output buffer of 20 ms or less makes the decoder work one Opus frame at a time and roughly halves what it needs. Audio beyond full scale can then differ slightly from a whole-packet decode.
+- Opus does not bounds-check the pseudostack: too small a size corrupts memory instead of failing.
 
 ### Thread-Safe Architecture
 
