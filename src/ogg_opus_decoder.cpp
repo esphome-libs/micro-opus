@@ -51,7 +51,7 @@ int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memo
 
 namespace {
 // RFC 3533: Invalid/unknown granule position (-1 in two's complement)
-constexpr uint64_t INVALID_GRANULE_POSITION = 0xFFFFFFFFFFFFFFFFULL;
+constexpr int64_t INVALID_GRANULE_POSITION = -1;
 
 // RFC 6716 Section 2: Valid Opus sample rates
 // Opus supports decoding at these rates: 8000, 12000, 16000, 24000, 48000 Hz
@@ -155,7 +155,7 @@ void OggOpusDecoder::update_page_tracking(bool is_last_on_page) {
 
 OggOpusResult OggOpusDecoder::validate_granule_position(int64_t granule_pos, size_t decoded_samples,
                                                         bool is_eos, bool is_last_on_page) {
-    if (granule_pos > 0 && static_cast<uint64_t>(granule_pos) != INVALID_GRANULE_POSITION) {
+    if (granule_pos > 0) {
         // RFC 7845 Section 4: First audio data page granule position validation
         if (first_audio_page_samples_ == -1 && last_granule_position_ == 0) {
             first_audio_page_samples_ = 0;
@@ -333,7 +333,7 @@ OggOpusResult OggOpusDecoder::stream_opus_tags(const uint8_t* input, size_t inpu
     // Intermediate continuation pages use -1 (INVALID_GRANULE_POSITION) per RFC 3533.
     if (parse_state.packet.is_last_on_page) {
         int64_t gp = parse_state.packet.granule_position;
-        if (gp != 0 && static_cast<uint64_t>(gp) != INVALID_GRANULE_POSITION) {
+        if (gp != 0 && gp != INVALID_GRANULE_POSITION) {
             return OGG_OPUS_INPUT_INVALID;
         }
     }
@@ -386,6 +386,12 @@ OggOpusResult OggOpusDecoder::handle_demuxer_error(micro_ogg::OggDemuxResult res
             break;
         case micro_ogg::OGG_ALLOCATION_FAILED:
             error_msg = "Memory allocation failed";
+            break;
+        case micro_ogg::OGG_INVALID_MODE_SWITCH:
+            error_msg = "Switched between packet and data reads mid-packet";
+            break;
+        case micro_ogg::OGG_INVALID_INPUT:
+            error_msg = "Null input buffer with non-zero length";
             break;
         default:
             break;
@@ -502,9 +508,7 @@ OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t 
     // RFC 7845 Section 4: End trimming for gapless playback
     // On the last packet of the EOS page, trim excess samples based on granule position delta
     size_t keep_hi = packet_samples;
-    if (is_last_on_page && is_eos && granule_pos > 0 &&
-        static_cast<uint64_t>(granule_pos) != INVALID_GRANULE_POSITION &&
-        prev_page_granule_position_ > 0) {
+    if (is_last_on_page && is_eos && granule_pos > 0 && prev_page_granule_position_ > 0) {
         // Calculate expected samples for this entire page based on granule position delta
         // Granule positions are always at 48kHz (RFC 7845)
         int64_t expected_at_48k = granule_pos - prev_page_granule_position_;
@@ -534,7 +538,7 @@ OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t 
 
     // Update page tracking when page ends
     if (is_last_on_page) {
-        if (granule_pos > 0 && static_cast<uint64_t>(granule_pos) != INVALID_GRANULE_POSITION) {
+        if (granule_pos > 0) {
             prev_page_granule_position_ = granule_pos;
         }
         samples_on_current_page_ = 0;
