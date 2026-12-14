@@ -95,25 +95,22 @@ if(ESP_IDF_BUILD)
     # Apply ESP-IDF configuration
     opus_configure_esp_idf(${COMPONENT_LIB} ${COMPONENT_DIR} ${OPUS_STAGED_DIR})
 
-    # Strict warnings for our own wrapper sources on the ESP-IDF build too - this is the build that
-    # ships to hardware and the only place ESP-only code paths (#ifdef ESP_PLATFORM branches, Xtensa
-    # sources) ever compile, so local warnings are most useful here. Scoped per-source to src/ via the
-    # same helper as the host build; the bundled upstream Opus C (registered in the same component) is
-    # never put through them. -Werror is gated behind ENABLE_WERROR exactly as on host (default off, so
-    # a consumer building the component against an arbitrary future IDF toolchain gets warnings only);
-    # CI's pinned ESP build passes -DENABLE_WERROR=ON, the only place ESP-only wrapper warnings actually
-    # become errors (the host -Werror build never compiles these branches).
-    option(ENABLE_WERROR "Treat warnings as errors" OFF)
-    opus_wrapper_warning_flags(MICRO_OPUS_ESP_WRAPPER_WARNINGS)
-    if(ENABLE_WERROR)
-        list(APPEND MICRO_OPUS_ESP_WRAPPER_WARNINGS -Werror)
-        # These sources build at -O2, where GCC's -Wmaybe-uninitialized is false-positive-prone, so
-        # keep it non-fatal (a definite -Wuninitialized still errors), matching the host block and
-        # opus_set_optimization_flags. The ESP toolchain is always GCC, so no compiler guard is needed.
-        list(APPEND MICRO_OPUS_ESP_WRAPPER_WARNINGS -Wno-error=maybe-uninitialized)
+    # Strict warnings for our own wrapper sources, opt-in on ESP-IDF. ESP-IDF compiles every component
+    # with a bare -Werror, so any warning added here is fatal in the consumer's build, whatever the
+    # consumer asked for; a library's lint set must not ride along into it. micro-opus's own CI turns
+    # it on (-DMICRO_OPUS_STRICT_WARNINGS=ON) for the examples/ builds, the only place the ESP-only
+    # code paths (#ifdef ESP_PLATFORM branches) compile. Scoped per-source to src/, so the bundled
+    # upstream Opus C is never put through it.
+    #
+    # -Wpedantic is left to the host build: ESP-IDF's include directories are plain -I, not -isystem,
+    # so it fires inside IDF's own headers (IDF 6's esp_libc assert.h wrapper uses #include_next).
+    option(MICRO_OPUS_STRICT_WARNINGS "Apply micro-opus's strict warning set to its own sources" OFF)
+    if(MICRO_OPUS_STRICT_WARNINGS)
+        opus_wrapper_warning_flags(MICRO_OPUS_ESP_WRAPPER_WARNINGS)
+        list(REMOVE_ITEM MICRO_OPUS_ESP_WRAPPER_WARNINGS -Wpedantic)
+        set_source_files_properties(${OGG_OPUS_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "${MICRO_OPUS_ESP_WRAPPER_WARNINGS}")
     endif()
-    set_source_files_properties(${OGG_OPUS_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "${MICRO_OPUS_ESP_WRAPPER_WARNINGS}")
 
 # ==============================================================================
 # Host Build

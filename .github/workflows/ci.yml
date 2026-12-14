@@ -420,25 +420,27 @@ jobs:
   # target with its sdkconfig inside (ESP-IDF adds the target's sdkconfig.defaults.<target>).
   # One job per build, so the builds run in parallel.
   #
-  # These builds are also the pinned ESP-IDF gate for the micro-opus component's first-party
-  # wrapper warnings: -DENABLE_WERROR=ON turns them into errors here, the only place the ESP-only
-  # code paths compile with the full ESP-IDF app (the host -Werror build never sees them).
+  # These builds are also the ESP-IDF gate for the micro-opus component's first-party wrapper
+  # warnings: -DMICRO_OPUS_STRICT_WARNINGS=ON applies them to src/ (ESP-IDF's own -Werror makes them
+  # fatal), the only place the ESP-only code paths compile with the full ESP-IDF app. Consumers never
+  # get this set. The ESP-IDF 6.x entries catch new IDF headers that trip the component's flags.
   esp-idf:
-    name: ESP-IDF Build (${{ matrix.example }}, ${{ matrix.build }})
+    name: ESP-IDF ${{ matrix.idf }} Build (${{ matrix.example }}, ${{ matrix.build }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # Keep the version in the ccache key below in step with this image.
-    container: espressif/idf:v5.5.6
+    container: espressif/idf:${{ matrix.idf }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { example: decode_benchmark, build: esp32 }
-          - { example: decode_benchmark, build: esp32s3 }
-          - { example: encode_benchmark, build: esp32s3 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32s3 }
+          - { idf: v5.5.6, example: encode_benchmark, build: esp32s3 }
+          - { idf: v6.1.1, example: decode_benchmark, build: esp32 }
+          - { idf: v6.1.1, example: decode_benchmark, build: esp32s3 }
     env:
       CCACHE_REL_DIR: .ccache
-      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-${{ matrix.example }}-${{ matrix.build }}-
+      CCACHE_KEY_PREFIX: ccache-idf-${{ matrix.idf }}-${{ matrix.example }}-${{ matrix.build }}-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -471,7 +473,7 @@ jobs:
           . "$IDF_PATH/export.sh"
           ccache --zero-stats > /dev/null
           cd "examples/$EXAMPLE"
-          idf.py -B "build/$BUILD" -DSDKCONFIG="build/$BUILD/sdkconfig" -DENABLE_WERROR=ON \
+          idf.py -B "build/$BUILD" -DSDKCONFIG="build/$BUILD/sdkconfig" -DMICRO_OPUS_STRICT_WARNINGS=ON \
             set-target "$BUILD" build
           ccache --show-stats
           # ccache refreshes an entry's timestamp on every hit, so this drops what the build no

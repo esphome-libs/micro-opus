@@ -31,16 +31,15 @@ endfunction()
 # opus_wrapper_warning_flags
 # ==============================================================================
 # Returns (in OUT_VAR, in the caller's scope) the strict warning set applied to
-# our own first-party C++ wrapper sources (src/*.cpp) on BOTH the host and the
-# ESP-IDF component build. The bundled upstream Opus C is never put through these
-# (it is not clean under them by design), so callers scope the result to the
-# wrapper sources via set_source_files_properties().
+# our own first-party C++ wrapper sources (src/*.cpp): always on the host build,
+# and on the ESP-IDF component build only when MICRO_OPUS_STRICT_WARNINGS is on
+# (ESP-IDF's own -Werror would otherwise make them fatal in consumers' builds).
+# The bundled upstream Opus C is never put through these (it is not clean under
+# them by design), so callers scope the result to the wrapper sources via
+# set_source_files_properties().
 #
-# -Werror is deliberately NOT included here: each caller (host and ESP) appends it
-# under the ENABLE_WERROR guard, which defaults off. These sources are
-# source-distributed and consumers compile them with arbitrary future toolchains,
-# so with the guard off they get warnings only; CI's pinned host and ESP builds
-# pass -DENABLE_WERROR=ON, which is where the warnings actually become errors.
+# -Werror is deliberately NOT included here: the host build appends it under the
+# ENABLE_WERROR guard, which defaults off and CI turns on. ESP-IDF supplies its own.
 #
 # Arguments:
 #   OUT_VAR - Name of the variable to populate in the caller's scope
