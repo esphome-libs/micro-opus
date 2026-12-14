@@ -138,6 +138,15 @@ else()
     # CONFIG_OPUS_PSEUDOSTACK_SIZE. 120000 is libopus' own default. OggOpusDecoder rejects streams
     # that need the multistream decoder when this is below what it needs (src/pseudostack_limits.h).
     set(OPUS_PSEUDOSTACK_SIZE "120000" CACHE STRING "Pseudostack size in bytes (pseudostack modes)")
+    # The guard covers only multistream; below 16384 even mono/stereo decoding overruns the buffer.
+    # Same range as the Kconfig option (the host build is fixed point).
+    if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA" AND
+       (NOT OPUS_PSEUDOSTACK_SIZE MATCHES "^[0-9]+$" OR
+        OPUS_PSEUDOSTACK_SIZE LESS 16384 OR OPUS_PSEUDOSTACK_SIZE GREATER 240000))
+        message(FATAL_ERROR
+            "OPUS_PSEUDOSTACK_SIZE must be a whole number of bytes from 16384 to 240000, "
+            "got '${OPUS_PSEUDOSTACK_SIZE}'")
+    endif()
 
     # Setup staged build directory (no Xtensa patches for host)
     opus_setup_staged_build(${CMAKE_CURRENT_SOURCE_DIR} FALSE)

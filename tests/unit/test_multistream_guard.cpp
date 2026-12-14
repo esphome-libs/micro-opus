@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Verifies OggOpusDecoder's multistream pseudostack guard. Built twice:
-// - test_multistream_guard: the host library (120000-byte pseudostack); every stream decodes.
+// Verifies OggOpusDecoder's multistream pseudostack guard. Built twice, each compiled with its
+// library's pseudostack settings so src/pseudostack_limits.h says whether multistream streams
+// decode or are rejected:
+// - test_multistream_guard: the host library (OPUS_PSEUDOSTACK_SIZE, 120000 by default).
 // - test_multistream_guard_small: a 16384-byte pseudostack with libopus' PUSH bound check on
 //   (ENABLE_HARDENING), so an overrun aborts instead of passing.
 // Streams that need the multistream decoder (a 5.1 stream, and a stereo stream with mapping family
@@ -25,20 +27,19 @@
 
 #include "micro_opus/ogg_opus_decoder.h"
 #include "ogg_mux.h"
+#include "pseudostack_limits.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <string>
 #include <vector>
 
-// tests/CMakeLists.txt sets both. The defaults (not #error) keep the static analysers, which
-// compile this file without those definitions, working; a wrong data directory fails at run time.
-#ifndef EXPECT_MULTISTREAM_REJECTED
-#define EXPECT_MULTISTREAM_REJECTED 0
-#endif
+// tests/CMakeLists.txt sets this. The default (not #error) keeps the static analysers, which
+// compile this file without it, working; a wrong data directory fails at run time.
 #ifndef MICRO_OPUS_TEST_DATA_DIR
 #define MICRO_OPUS_TEST_DATA_DIR "tests/data"
 #endif
@@ -55,6 +56,14 @@ using micro_opus_test::OGG_FLAG_BOS;
 constexpr uint32_t SERIAL = 0xBEEF;
 constexpr uint32_t FRAME_SAMPLES = 960;  // 20 ms @ 48 kHz (the celt_stereo_20ms fixture)
 constexpr size_t MAX_CALLS = 100000;
+
+// What the library will do with a multistream stream, from the same header it uses
+constexpr bool EXPECT_REJECTED = !micro_opus::MULTISTREAM_DECODE_FITS_PSEUDOSTACK;
+#ifdef REQUIRE_MULTISTREAM_REJECTED
+static_assert(EXPECT_REJECTED, "the small-pseudostack build must be too small for multistream");
+#endif
+// Output buffer: 120 ms at 48 kHz, up to 8 channels
+constexpr size_t PCM_BUFFER_SAMPLES = static_cast<size_t>(5760) * 8;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -158,7 +167,7 @@ struct DecodeOutcome {
 // Feed a whole stream (as much as decode() takes per call) until it ends or errors
 DecodeOutcome decode_stream(OggOpusDecoder& decoder, const Bytes& stream) {
     DecodeOutcome outcome;
-    std::vector<int16_t> pcm(5760 * 8);  // 120 ms at 48 kHz, up to 8 channels
+    std::vector<int16_t> pcm(PCM_BUFFER_SAMPLES);
     for (size_t calls = 0; calls < MAX_CALLS; ++calls) {
         const size_t left = stream.size() - outcome.consumed;
         if (left == 0 && decoder.get_pending_samples() == 0) {
@@ -204,10 +213,18 @@ void test_family0_fixtures(OggOpusDecoder& decoder) {
 
 void test_multistream(OggOpusDecoder& decoder, const char* label, const Bytes& stream,
                       uint8_t channels) {
-    std::printf("%s (%s expected)\n", label, EXPECT_MULTISTREAM_REJECTED ? "rejection" : "decode");
+    std::printf("%s (%s expected)\n", label, EXPECT_REJECTED ? "rejection" : "decode");
     decoder.reset();
     const DecodeOutcome outcome = decode_stream(decoder, stream);
-#if EXPECT_MULTISTREAM_REJECTED
+    if (!EXPECT_REJECTED) {
+        check(outcome.result == micro_opus::OGG_OPUS_OK,
+              "multistream stream decodes without error");
+        check(outcome.consumed == stream.size(), "multistream stream consumed to the end");
+        check(outcome.samples > 0, "multistream stream produced audio");
+        check(decoder.get_channels() == channels, "channel count as declared");
+        return;
+    }
+
     check(outcome.result == micro_opus::OGG_OPUS_INPUT_INVALID,
           "rejected with OGG_OPUS_INPUT_INVALID");
     check(outcome.samples == 0, "no audio decoded");
@@ -217,7 +234,7 @@ void test_multistream(OggOpusDecoder& decoder, const char* label, const Bytes& s
     // The rejection latches: the same error, and nothing consumed or decoded, however often the
     // caller retries
     constexpr int LATCH_RETRIES = 5;
-    int16_t pcm[5760 * 8];
+    int16_t pcm[PCM_BUFFER_SAMPLES];
     for (int i = 0; i < LATCH_RETRIES; ++i) {
         size_t consumed = 1;
         size_t samples = 1;
@@ -228,20 +245,13 @@ void test_multistream(OggOpusDecoder& decoder, const char* label, const Bytes& s
         check(consumed == 0, "retry consumes no input");
         check(samples == 0, "retry decodes nothing");
     }
-    (void)channels;
-#else
-    check(outcome.result == micro_opus::OGG_OPUS_OK, "multistream stream decodes without error");
-    check(outcome.consumed == stream.size(), "multistream stream consumed to the end");
-    check(outcome.samples > 0, "multistream stream produced audio");
-    check(decoder.get_channels() == channels, "channel count as declared");
-#endif
 }
 
 }  // namespace
 
 int main() {
-    std::printf("Multistream pseudostack guard (%s build)\n\n",
-                EXPECT_MULTISTREAM_REJECTED ? "small pseudostack" : "large pseudostack");
+    std::printf("Multistream pseudostack guard (multistream %s)\n\n",
+                EXPECT_REJECTED ? "rejected" : "decodes");
 
     std::vector<Bytes> packets = ogg_packets(read_fixture("celt_stereo_20ms.opus"));
     if (packets.size() < 3) {
