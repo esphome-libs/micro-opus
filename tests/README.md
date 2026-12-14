@@ -74,6 +74,7 @@ rather than failing. The fetch script pulls the RFC 8251 set by default; overrid
 | `test_partial_output` | Both decoders: small output buffers match a whole-packet decode byte for byte |
 | `test_reset` | Both decoders: reused across `reset()` (formats, layouts, mid-packet), each stream matches a new decoder |
 | `test_alloc_retry` | `OggOpusDecoder`: a failed multistream state allocation (injected in the allocator via `MICRO_OPUS_TEST_HOOKS`) is retried with no input lost, including growing to a larger layout after `reset()`, and matches a decoder that never failed; a reused layout allocates nothing |
+| `test_multistream_guard`, `test_multistream_guard_small` | `OggOpusDecoder`: with a 16384-byte pseudostack (fixed point, libopus' overflow check on), a 5.1 stream and a mapping-family-1 stereo stream are rejected at OpusHead, decode nothing and stay rejected without consuming input; with the default they decode. Family 0 mono/stereo fixtures decode in both |
 | `conformance_vectors` | Patched libopus: official vectors decoded by us vs reference decodes (`opus_compare`) |
 | `conformance_vectors_partial` | The same vectors through a 100-byte output buffer, byte-compared with a whole-packet decode |
 

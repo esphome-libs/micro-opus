@@ -63,6 +63,16 @@ endif()
 # The root CMakeLists declares project(micro_opus); CMake supports this nested project() call.
 add_subdirectory(${MICRO_OPUS_ROOT} ${CMAKE_CURRENT_BINARY_DIR}/micro-opus)
 
+# The suite encodes and decodes multistream streams with this library, so it
+# needs the README's "Encode anything" size. Small pseudostacks are covered by
+# test_multistream_guard_small, which builds its own 16384-byte library.
+if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA"
+   AND OPUS_PSEUDOSTACK_SIZE LESS 57344)
+    message(FATAL_ERROR
+        "The test suite needs OPUS_PSEUDOSTACK_SIZE of at least 57344 (it encodes); got "
+        "${OPUS_PSEUDOSTACK_SIZE}. test_multistream_guard_small covers small pseudostacks.")
+endif()
+
 enable_testing()
 
 # Shared include paths for tests: the in-memory Ogg muxing helpers, and src/ for internal headers
@@ -112,6 +122,15 @@ micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunke
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
 micro_opus_add_unit_test(test_alloc_retry)       # Multistream allocation failure is retryable
+micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
+# The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
+# streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
+set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
+    list(APPEND MICRO_OPUS_GUARD_TEST_DEFS
+        ${OPUS_ALLOCATION_MODE} GLOBAL_STACK_SIZE=${OPUS_PSEUDOSTACK_SIZE})
+endif()
+target_compile_definitions(test_multistream_guard PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
 
 # Compile the fault-injection hooks (src/test_hooks.h) into this host build only; test_alloc_retry
 # uses them. The ESP-IDF component and the host examples never define this.
@@ -159,6 +178,50 @@ target_link_libraries(test_partial_output_float PRIVATE micro_opus_float test_su
 micro_opus_test_warnings(test_partial_output_float)
 add_test(NAME test_partial_output_float COMMAND test_partial_output_float)
 set_tests_properties(test_partial_output_float PROPERTIES LABELS unit)
+
+# ==============================================================================
+# Small-pseudostack library for the multistream guard test
+#
+# Fixed point with a 16384-byte pseudostack, enough for mono/stereo decoding but not for the
+# multistream decoder (40960), so OggOpusDecoder must reject streams that would use it.
+# ENABLE_HARDENING turns on libopus' PUSH bound check, so a pseudostack overrun aborts the test
+# instead of corrupting memory unnoticed. Always a threadsafe pseudostack, whatever
+# OPUS_ALLOCATION_MODE says: under alloca there is nothing to guard.
+# ==============================================================================
+
+# The test never encodes, but OPUS_ENCODER_SOURCES also holds opus_multistream.c, which the
+# multistream decoder needs.
+set(MICRO_OPUS_SMALL_STACK_SOURCES
+    ${OPUS_BASE_SOURCES} ${OPUS_DECODER_SOURCES} ${OPUS_ENCODER_SOURCES} ${CELT_SOURCES}
+    ${SILK_BASE_SOURCES} ${SILK_FIXED_SOURCES}
+    ${MICRO_OPUS_ROOT}/src/opus_header.cpp
+    ${MICRO_OPUS_ROOT}/src/ogg_opus_decoder.cpp
+    ${MICRO_OPUS_ROOT}/src/opus_packet_decoder.cpp
+    ${MICRO_OPUS_ROOT}/patches/thread_local_stack.c)
+add_library(micro_opus_small_stack STATIC ${MICRO_OPUS_SMALL_STACK_SOURCES})
+target_include_directories(micro_opus_small_stack PUBLIC
+    ${MICRO_OPUS_STAGED}/include ${MICRO_OPUS_ROOT}/include)
+target_include_directories(micro_opus_small_stack PRIVATE
+    ${MICRO_OPUS_STAGED} ${MICRO_OPUS_STAGED}/celt ${MICRO_OPUS_STAGED}/silk
+    ${MICRO_OPUS_STAGED}/silk/fixed ${MICRO_OPUS_ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/micro-opus)
+target_include_directories(micro_opus_small_stack BEFORE PRIVATE ${MICRO_OPUS_ROOT}/patches)
+opus_set_common_definitions(micro_opus_small_stack)
+opus_set_optimization_flags(micro_opus_small_stack)
+target_compile_definitions(micro_opus_small_stack PRIVATE
+    FIXED_POINT=1 DISABLE_FLOAT_API THREADSAFE_PSEUDOSTACK GLOBAL_STACK_SIZE=16384
+    ENABLE_HARDENING)
+target_link_libraries(micro_opus_small_stack PUBLIC micro_ogg_demuxer PRIVATE Threads::Threads)
+
+add_executable(test_multistream_guard_small unit/test_multistream_guard.cpp)
+target_link_libraries(test_multistream_guard_small PRIVATE micro_opus_small_stack test_support)
+micro_opus_test_warnings(test_multistream_guard_small)
+# The library's settings, plus REQUIRE_MULTISTREAM_REJECTED so the test fails to compile if they
+# ever stop meaning "too small" (it would otherwise just expect decoding and pass)
+target_compile_definitions(test_multistream_guard_small PRIVATE
+    FIXED_POINT=1 THREADSAFE_PSEUDOSTACK GLOBAL_STACK_SIZE=16384 REQUIRE_MULTISTREAM_REJECTED
+    MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+add_test(NAME test_multistream_guard_small COMMAND test_multistream_guard_small)
+set_tests_properties(test_multistream_guard_small PROPERTIES LABELS unit)
 
 # ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
