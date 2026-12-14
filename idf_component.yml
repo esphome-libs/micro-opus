@@ -6,7 +6,7 @@ description: "Wrapper for the Opus audio codec with PSRAM support and Xtensa DSP
 license: "Apache-2.0 AND BSD-3-Clause"
 maintainers:
   - Kevin Ahrendt <kevin.ahrendt@openhomefoundation.org>
-version: "0.5.0"
+version: "0.5.1"
 url: https://github.com/esphome-libs/micro-opus
 repository: https://github.com/esphome-libs/micro-opus.git
 files:
