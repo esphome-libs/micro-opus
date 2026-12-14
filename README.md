@@ -164,7 +164,14 @@ while (have_input_data || decoder.get_pending_samples() > 0) {
         bytes_consumed, samples_decoded
     );
 
-    if (result == micro_opus::OGG_OPUS_OK && samples_decoded > 0) {
+    // Stop on any error: some (an invalid or rejected stream, a too-small output buffer) consume
+    // no input, so retrying the same call would repeat forever
+    if (result != micro_opus::OGG_OPUS_OK) {
+        // Handle the error
+        break;
+    }
+
+    if (samples_decoded > 0) {
         // Process decoded PCM samples (int16_t)
         // Send to I2S DAC, save to file, etc.
     }
