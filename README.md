@@ -187,7 +187,7 @@ Both decoders accept an output buffer smaller than a packet, down to one frame (
 
 A buffer that holds a whole packet costs nothing extra. A buffer smaller than one Opus frame (3,840 bytes for 20 ms at 48 kHz stereo) makes the decoder allocate a one-frame holding buffer, plus a copy of the packet when it has several frames.
 
-Multistream streams (more than two channels) still need a buffer of `get_required_output_buffer_size()` bytes. In floating-point builds, a multi-frame packet split across calls is soft-clipped per Opus frame, so audio exceeding full scale can differ from a whole-packet decode.
+Multistream streams (more than two channels, or any channel mapping family other than 0) still need a buffer of `get_required_output_buffer_size()` bytes. In floating-point builds, a multi-frame packet split across calls is soft-clipped per Opus frame, so audio exceeding full scale can differ from a whole-packet decode.
 
 ## Memory Usage
 
@@ -221,6 +221,7 @@ Both decoders allocate on first use and keep their memory until destroyed. `rese
 - The defaults (57344 fixed-point, 120000 floating-point) cover every row except fixed-point multistream encoding with frames over 20 ms.
 - In floating point, an output buffer of 20 ms or less makes the decoder work one Opus frame at a time and roughly halves what it needs. Audio beyond full scale can then differ slightly from a whole-packet decode.
 - Opus does not bounds-check the pseudostack: too small a size corrupts memory instead of failing.
+- `OggOpusDecoder` guards the multistream row. A stream whose channel mapping family is not 0 decodes through the multistream API, even a mono or stereo one. With a pseudostack below that row's size, `decode()` rejects such a stream at its OpusHead with `OGG_OPUS_INPUT_INVALID`, before any audio, and keeps returning that error without consuming input until `reset()`. Family 0 mono and stereo streams are unaffected, so 16384 (fixed-point) decodes them and safely refuses the rest. The alloca mode has no pseudostack and is not checked. Direct calls to the libopus multistream API are not guarded.
 
 ### Thread-Safe Architecture
 

@@ -23,6 +23,7 @@
 #include "opus.h"
 #include "opus_header.h"
 #include "opus_multistream.h"
+#include "pseudostack_limits.h"
 #include <micro_ogg/ogg_demuxer.h>
 
 #ifdef ESP_PLATFORM
@@ -271,6 +272,14 @@ OggOpusResult OggOpusDecoder::handle_opus_head_packet(const uint8_t* packet_data
 
     // Validate granule position for OpusHead page
     if (granule_pos != 0) {
+        return OGG_OPUS_INPUT_INVALID;
+    }
+
+    // Every mapping family but 0 decodes through the multistream API, even with one or two
+    // channels. If the configured pseudostack is too small for it, libopus would overrun the buffer
+    // instead of failing, so reject the stream here, before any audio, and keep rejecting it.
+    if (opus_head_->channel_mapping != 0 && !MULTISTREAM_DECODE_FITS_PSEUDOSTACK) {
+        stream_rejected_ = true;
         return OGG_OPUS_INPUT_INVALID;
     }
 
@@ -685,6 +694,7 @@ void OggOpusDecoder::reset() {
     // is active.
     opus_ms_decoder_ = nullptr;
     backend_ready_ = false;
+    stream_rejected_ = false;
 
     if (ogg_demuxer_) {
         ogg_demuxer_->reset();
@@ -779,6 +789,12 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
     // Clear before any early return so callers never see stale counts
     bytes_consumed = 0;
     samples_decoded = 0;
+
+    // A stream rejected at its OpusHead stays rejected until reset(), consuming nothing, so a
+    // caller that retries on errors stops at once instead of reading the rest of the stream
+    if (stream_rejected_) {
+        return OGG_OPUS_INPUT_INVALID;
+    }
 
     // Validate input pointer (null is allowed with no bytes, to drain pending output)
     if (!input && input_len > 0) {

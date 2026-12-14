@@ -57,7 +57,7 @@ function(opus_configure_host TARGET SOURCE_DIR OPUS_STAGED_DIR)
     )
 
     # Configure memory allocation mode
-    _opus_configure_host_allocation(${TARGET})
+    _opus_configure_host_allocation(${TARGET} ${OPUS_PSEUDOSTACK_SIZE})
 
     # Set optimization flags
     opus_set_optimization_flags(${TARGET})
@@ -81,14 +81,20 @@ endfunction()
 # Internal helper functions
 # ==============================================================================
 
-# Configure memory allocation mode for host builds
+# Configure memory allocation mode for host builds. An optional second argument sets the pseudostack
+# size (GLOBAL_STACK_SIZE) in the pseudostack modes; without it the caller defines its own, or
+# libopus falls back to 120000.
 function(_opus_configure_host_allocation TARGET)
+    set(_stack_size_def "")
+    if(ARGC GREATER 1 AND NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
+        set(_stack_size_def GLOBAL_STACK_SIZE=${ARGV1})
+    endif()
     if(OPUS_ALLOCATION_MODE STREQUAL "THREADSAFE_PSEUDOSTACK")
-        target_compile_definitions(${TARGET} PRIVATE THREADSAFE_PSEUDOSTACK)
-        message(STATUS "Opus (host): Using THREADSAFE_PSEUDOSTACK mode")
+        target_compile_definitions(${TARGET} PRIVATE THREADSAFE_PSEUDOSTACK ${_stack_size_def})
+        message(STATUS "Opus (host): Using THREADSAFE_PSEUDOSTACK mode ${_stack_size_def}")
     elseif(OPUS_ALLOCATION_MODE STREQUAL "NONTHREADSAFE_PSEUDOSTACK")
-        target_compile_definitions(${TARGET} PRIVATE NONTHREADSAFE_PSEUDOSTACK)
-        message(STATUS "Opus (host): Using NONTHREADSAFE_PSEUDOSTACK mode")
+        target_compile_definitions(${TARGET} PRIVATE NONTHREADSAFE_PSEUDOSTACK ${_stack_size_def})
+        message(STATUS "Opus (host): Using NONTHREADSAFE_PSEUDOSTACK mode ${_stack_size_def}")
     elseif(OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
         target_compile_definitions(${TARGET} PRIVATE USE_ALLOCA)
         message(STATUS "Opus (host): Using USE_ALLOCA mode")

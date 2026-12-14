@@ -58,7 +58,10 @@ menu "Opus Audio Codec"
             Sizing" in the micro-opus README for measured sizes.
 
             Opus does not bounds-check this buffer: too small a size corrupts
-            memory instead of reporting an error.
+            memory instead of reporting an error. OggOpusDecoder checks one
+            case itself: below 40960 (fixed point) or 69632 (floating point),
+            it rejects streams that need the multistream decoder (channel
+            mapping family other than 0) before decoding any audio.
 
     choice OPUS_STATE_MEMORY_PREFERENCE
         prompt "Memory preference for Opus state and tables"

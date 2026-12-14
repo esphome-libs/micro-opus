@@ -76,7 +76,7 @@ enum OggOpusResult : int8_t {
     OGG_OPUS_OK = 0,  ///< Success (check samples_decoded output parameter)
 
     // Input/Stream errors (invalid Ogg container or stream structure)
-    OGG_OPUS_INPUT_INVALID = -1,  ///< Invalid Ogg/Opus stream structure
+    OGG_OPUS_INPUT_INVALID = -1,  ///< Invalid or unsupported Ogg/Opus stream
 
     // Decoder state errors (initialization issues)
     OGG_OPUS_NOT_INITIALIZED = -2,  ///< Decoder not initialized
@@ -134,6 +134,18 @@ enum OggOpusResult : int8_t {
  *       multistream layout with more streams), and only then can decode()
  *       return OGG_OPUS_ALLOCATION_FAILED after reset(). To release the memory,
  *       destroy the decoder.
+ *
+ * @note Multistream and the pseudostack: every stream with a channel mapping
+ *       family other than 0 decodes through libopus' multistream API, including
+ *       a mono or stereo one. That needs more pseudostack than mono/stereo
+ *       decoding (40960 bytes fixed-point, 69632 floating-point; see "Pseudostack
+ *       Sizing" in the README), and libopus does not bounds-check it. When
+ *       the configured size (CONFIG_OPUS_PSEUDOSTACK_SIZE on ESP-IDF,
+ *       OPUS_PSEUDOSTACK_SIZE on the host) is smaller, decode() rejects such a stream at
+ *       its OpusHead with OGG_OPUS_INPUT_INVALID, before any audio is decoded.
+ *       The rejection sticks: every later decode() returns the same error and
+ *       consumes nothing until reset(). The alloca allocation mode has no
+ *       pseudostack and is not checked.
  *
  * Usage:
  * 1. Create decoder instance (constructor always succeeds)
@@ -242,7 +254,12 @@ public:
      *             packet that needs a larger buffer. See the class-level Lazy
      *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
-     *           - OGG_OPUS_INPUT_INVALID: Invalid stream
+     *           - OGG_OPUS_INPUT_INVALID: Invalid stream, or one this build can't
+     *             decode: an unsupported multistream layout, or a stream that needs the
+     *             multistream decoder (channel mapping family other than 0) when the
+     *             configured pseudostack is too small for it. The latter is returned by
+     *             the call that reads the OpusHead, and then by every call until reset(),
+     *             each consuming no input (see the class-level note).
      *           - OGG_OPUS_DECODE_*: Opus decode errors (see OggOpusResult enum)
      *
      * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
@@ -536,6 +553,10 @@ private:
     // The backend for the current stream is set up (decode() does it once the headers are parsed,
     // retrying until it succeeds). Separate from the backend pointers, which survive reset().
     bool backend_ready_{false};
+
+    // The stream's OpusHead needs the multistream decoder and the configured pseudostack is too
+    // small for it. decode() returns OGG_OPUS_INPUT_INVALID without consuming input until reset().
+    bool stream_rejected_{false};
 
     // RFC 7845 Section 4: Track header packets
     bool has_seen_opus_head_{false};

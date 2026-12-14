@@ -134,6 +134,11 @@ else()
         "USE_ALLOCA"
     )
 
+    # Pseudostack size (GLOBAL_STACK_SIZE) for the two pseudostack modes; the host counterpart of
+    # CONFIG_OPUS_PSEUDOSTACK_SIZE. 120000 is libopus' own default. OggOpusDecoder rejects streams
+    # that need the multistream decoder when this is below what it needs (src/pseudostack_limits.h).
+    set(OPUS_PSEUDOSTACK_SIZE "120000" CACHE STRING "Pseudostack size in bytes (pseudostack modes)")
+
     # Setup staged build directory (no Xtensa patches for host)
     opus_setup_staged_build(${CMAKE_CURRENT_SOURCE_DIR} FALSE)
 

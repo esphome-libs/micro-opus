@@ -31,6 +31,7 @@ set(PROBE_LIB_DEFS ENABLE_HARDENING OVERRIDE_celt_fatal GLOBAL_STACK_SIZE=${PROB
 find_package(Threads REQUIRED)
 
 # ---- fixed point: the real host library ----
+set(OPUS_PSEUDOSTACK_SIZE ${PROBE_GSS} CACHE STRING "Pseudostack size in bytes" FORCE)
 add_subdirectory(${MICRO_OPUS_ROOT} micro-opus)
 target_compile_definitions(micro_opus PRIVATE ${PROBE_LIB_DEFS})
 
