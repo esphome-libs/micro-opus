@@ -63,6 +63,16 @@ endif()
 # The root CMakeLists declares project(micro_opus); CMake supports this nested project() call.
 add_subdirectory(${MICRO_OPUS_ROOT} ${CMAKE_CURRENT_BINARY_DIR}/micro-opus)
 
+# The suite encodes and decodes multistream streams with this library, so it
+# needs the README's "Encode anything" size. Small pseudostacks are covered by
+# test_multistream_guard_small, which builds its own 16384-byte library.
+if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA"
+   AND OPUS_PSEUDOSTACK_SIZE LESS 57344)
+    message(FATAL_ERROR
+        "The test suite needs OPUS_PSEUDOSTACK_SIZE of at least 57344 (it encodes); got "
+        "${OPUS_PSEUDOSTACK_SIZE}. test_multistream_guard_small covers small pseudostacks.")
+endif()
+
 enable_testing()
 
 # Shared include paths for tests: the in-memory Ogg muxing helpers, and src/ for internal headers

@@ -139,12 +139,14 @@ else()
     # that need the multistream decoder when this is below what it needs (src/pseudostack_limits.h).
     set(OPUS_PSEUDOSTACK_SIZE "120000" CACHE STRING "Pseudostack size in bytes (pseudostack modes)")
     # The guard covers only multistream; below 16384 even mono/stereo decoding overruns the buffer.
-    # Same range as the Kconfig option (the host build is fixed point).
+    # Same range as the Kconfig option (the host build is fixed point). No leading zero: the value
+    # reaches C as-is, where 020000 would be octal (8192).
     if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA" AND
-       (NOT OPUS_PSEUDOSTACK_SIZE MATCHES "^[0-9]+$" OR
+       (NOT OPUS_PSEUDOSTACK_SIZE MATCHES "^[1-9][0-9]*$" OR
         OPUS_PSEUDOSTACK_SIZE LESS 16384 OR OPUS_PSEUDOSTACK_SIZE GREATER 240000))
         message(FATAL_ERROR
             "OPUS_PSEUDOSTACK_SIZE must be a whole number of bytes from 16384 to 240000, "
+            "without leading zeros, "
             "got '${OPUS_PSEUDOSTACK_SIZE}'")
     endif()
 
