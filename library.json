@@ -1,6 +1,6 @@
 {
   "name": "micro-opus",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Wrapper for the Opus audio codec with PSRAM support and Xtensa DSP optimizations",
   "keywords": ["opus", "audio", "codec"],
   "license": "Apache-2.0 AND BSD-3-Clause",
