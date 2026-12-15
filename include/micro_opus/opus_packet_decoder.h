@@ -378,10 +378,12 @@ public:
     ///
     /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
     ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
-    ///       alloca mode. Then an output buffer that isn't a whole number of Opus frames (3840
-    ///       bytes per 20 ms frame at 48 kHz stereo) makes the decoder allocate a holding buffer
-    ///       of one Opus frame, and a multi-frame packet whose frames don't all start in the
-    ///       buffer is copied, for the later calls. Either allocation can fail with
+    ///       alloca mode. Then, whenever the space left in a call can't take the next Opus frame,
+    ///       the decoder allocates a holding buffer of one Opus frame. Frame durations vary by
+    ///       packet (2.5 to 60 ms), so a buffer that is a whole number of 20 ms frames (3840 bytes
+    ///       each at 48 kHz stereo) still needs it for a 40 or 60 ms SILK frame; only a buffer that
+    ///       holds a whole packet never does. A multi-frame packet whose frames don't all start in
+    ///       the buffer is also copied, for the later calls. Either allocation can fail with
     ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, before the call writes anything, and the
     ///       call can be retried with no audio lost. On a packet's first decode() (or
     ///       conceal_loss()) call nothing is left pending: pass the same packet (or span) again.
