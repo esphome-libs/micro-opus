@@ -47,10 +47,16 @@ namespace micro_opus {
 
 /// @brief Result codes for OpusPacketDecoder operations
 ///
-/// Non-negative values (>= 0) indicate success, negative values indicate errors. One error,
-/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL, is recoverable: retry with a buffer of at
-/// least PcmFormat::min_output_bytes(). Any other error leaves the decoder usable for the next
-/// packet but discards the current one.
+/// Non-negative values (>= 0) indicate success, negative values indicate errors. Two errors are
+/// recoverable:
+/// - OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL: retry with a buffer of at least
+///   PcmFormat::min_output_bytes().
+/// - OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED: the call wrote nothing. If get_pending_bytes()
+///   is 0 (a packet's first decode() or conceal_loss() call), pass the same packet or span again;
+///   otherwise output from a later call is still pending, so call again to drain it before
+///   passing the next packet.
+///
+/// Any other error leaves the decoder usable for the next packet but discards the current one.
 ///
 /// This is a pre-framed decoder: the output format is supplied at construction (so there is no
 /// "format ready" event), each call is handed exactly one complete packet (so input is never
