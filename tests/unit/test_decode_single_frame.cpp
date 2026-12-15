@@ -45,10 +45,10 @@ void check(bool condition, const char* message) {
 }
 
 struct Config {
-    const char* name;
-    int application;
-    opus_int32 bitrate;
-    int frame_samples;
+    const char* name = "";
+    int application = OPUS_APPLICATION_AUDIO;
+    opus_int32 bitrate = 0;
+    int frame_samples = 0;
     double amplitude = 1.0;  // Of the input, relative to the default level
     int gain_q8 = 0;         // Decoder output gain (OPUS_SET_GAIN), Q7.8 dB
 };
