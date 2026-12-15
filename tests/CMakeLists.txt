@@ -124,6 +124,7 @@ micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() 
 micro_opus_add_unit_test(test_alloc_retry)       # Allocation failures are retryable
 micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
 micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
+micro_opus_add_unit_test(test_decode_single_frame) # Patched opus_decode_single_frame()
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
 # streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
 set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -183,6 +184,12 @@ target_link_libraries(test_partial_output_float PRIVATE micro_opus_float test_su
 micro_opus_test_warnings(test_partial_output_float)
 add_test(NAME test_partial_output_float COMMAND test_partial_output_float)
 set_tests_properties(test_partial_output_float PROPERTIES LABELS unit)
+
+add_executable(test_decode_single_frame_float unit/test_decode_single_frame.cpp)
+target_link_libraries(test_decode_single_frame_float PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_decode_single_frame_float)
+add_test(NAME test_decode_single_frame_float COMMAND test_decode_single_frame_float)
+set_tests_properties(test_decode_single_frame_float PROPERTIES LABELS unit)
 
 # The float library is far above the whole-packet size, so it keeps the fast path, and its output
 # must stay what one opus_decode() per packet gives. Under alloca there is no pseudostack and
