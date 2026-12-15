@@ -61,7 +61,8 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
 5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
    time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
-   patch. Multistream still needs a whole-packet buffer
+   patch. Floating-point builds with a pseudostack below 69632, or in alloca mode, always take this path, even when the
+   packet fits (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
 
 ## Configuration (Kconfig)
 
@@ -122,7 +123,7 @@ git add lib/opus
 ## Things to Watch Out For
 
 - **Never modify files in `lib/`** - Use patches instead
-- **Pseudostack overflow is unchecked** - An undersized `CONFIG_OPUS_PSEUDOSTACK_SIZE` corrupts memory instead of failing; size it from the README's Pseudostack Sizing table. `OggOpusDecoder` rejects multistream (mapping family != 0) streams below the multistream row; its thresholds live in `src/pseudostack_limits.h` and must track that table
+- **Pseudostack overflow is unchecked** - An undersized `CONFIG_OPUS_PSEUDOSTACK_SIZE` corrupts memory instead of failing; size it from the README's Pseudostack Sizing table. `OggOpusDecoder` rejects multistream (mapping family != 0) streams below the multistream row, and float `OpusPacketDecoder` skips its whole-packet fast path below the "Decode a whole 120 ms packet in one call" row; the thresholds live in `src/pseudostack_limits.h` and must track that table
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,

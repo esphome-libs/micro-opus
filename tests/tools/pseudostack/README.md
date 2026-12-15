@@ -51,7 +51,10 @@ worst case for any caller's buffer.
 
 `--profile wrapper` decodes the same streams through `OpusPacketDecoder` with 10, 20 and 120 ms
 output buffers (`dec_buf_ms` column), with and without concealment, to show what the partial-output
-path saves in floating point.
+path saves in floating point. The libraries are compiled with a 120000-byte `GLOBAL_STACK_SIZE`, so
+the 120 ms buffer takes the whole-packet fast path. Configure with `-DPROBE_GSS=32768` (in its own
+build directory) to measure a floating-point build below the fast-path size instead, where every
+buffer decodes one Opus frame at a time.
 
 ## ESP32 targets
 

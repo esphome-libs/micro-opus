@@ -8,8 +8,8 @@
 # in the espressif/idf image (.github/workflows/qemu-conformance.yml).
 #
 # Usage:
-#   tests/qemu/run-qemu.sh [--variant float|fixed] [--no-build] [--timeout SECONDS]
-#                          [--shards N]
+#   tests/qemu/run-qemu.sh [--variant float|fixed] [--pseudostack-size BYTES] [--no-build]
+#                          [--timeout SECONDS] [--shards N]
 #
 # --variant picks the decode path: float (the ESP32-S3 default) or fixed, which
 # layers sdkconfig.fixed.defaults. The fixed variant exercises fixed_lx7.h and the
@@ -17,6 +17,12 @@
 # for both to cover both decode paths. Each variant builds in build/<variant>
 # with its own sdkconfig; later runs build incrementally. To pick up a change to
 # the sdkconfig.defaults files, delete that build directory.
+#
+# --pseudostack-size sets CONFIG_OPUS_PSEUDOSTACK_SIZE (default: the Kconfig
+# default, 120000 float or 57344 fixed) and builds in build/<variant>-<BYTES>.
+# The firmware decodes into a buffer that holds a whole packet, so
+# --pseudostack-size 32768 checks that float decoding takes one Opus frame at a
+# time and still conforms at the README's smallest float decode size.
 #
 # --no-build runs the firmware already in build/<variant>; CI builds it first,
 # with the same idf.py command, so its ccache steps can sit between the two.
@@ -38,6 +44,7 @@ set -euo pipefail
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$PROJ/../.." && pwd)"
 VARIANT="float"
+STACK_SIZE=""
 BUILD=1
 # The decode streams ~95 MB of raw PCM over the emulated UART; give it room.
 TIMEOUT=900
@@ -49,6 +56,11 @@ while [ "${1:-}" != "" ]; do
         --variant)
             shift; [ "$#" -ge 1 ] || { echo "--variant requires a value" >&2; exit 2; }
             VARIANT="$1" ;;
+        --pseudostack-size)
+            shift; [ "$#" -ge 1 ] || { echo "--pseudostack-size requires a value" >&2; exit 2; }
+            # Empty would mean the default build, run under the requested size's name
+            [ -n "$1" ] || { echo "--pseudostack-size needs a number of bytes" >&2; exit 2; }
+            STACK_SIZE="$1" ;;
         --no-build) BUILD=0 ;;
         --timeout)
             shift; [ "$#" -ge 1 ] || { echo "--timeout requires a value" >&2; exit 2; }
@@ -78,15 +90,31 @@ esac
 # dir: set-target runs fullclean, which refuses a non-empty directory that holds
 # no CMakeCache.txt, so a --no-build run on a fresh checkout would otherwise
 # leave a directory that every later build fails on.
-BUILD_DIR="$PROJ/build/$VARIANT"
-WORK="$PROJ/build/qemu-work/$VARIANT"
+NAME="$VARIANT"
+if [ -n "$STACK_SIZE" ]; then
+    case "$STACK_SIZE" in
+        ''|0*|*[!0-9]*)
+            # A leading 0 would reach the compiler as an octal GLOBAL_STACK_SIZE
+            echo "--pseudostack-size needs a number of bytes, got '$STACK_SIZE'" >&2; exit 2 ;;
+    esac
+    NAME="$VARIANT-$STACK_SIZE"
+fi
+BUILD_DIR="$PROJ/build/$NAME"
+WORK="$PROJ/build/qemu-work/$NAME"
 
 if [ "$BUILD" = "1" ]; then
     command -v idf.py > /dev/null || {
         echo "idf.py not found; set up ESP-IDF first: . \"\$IDF_PATH/export.sh\"" >&2
         exit 1
     }
-    echo "==> Building conformance firmware (idf.py, $VARIANT)"
+    echo "==> Building conformance firmware (idf.py, $NAME)"
+    if [ -n "$STACK_SIZE" ]; then
+        # A defaults fragment of the build's own, layered last
+        mkdir -p "$PROJ/build"
+        stack_defaults="$PROJ/build/sdkconfig.$NAME.defaults"
+        echo "CONFIG_OPUS_PSEUDOSTACK_SIZE=$STACK_SIZE" > "$stack_defaults"
+        DEFAULTS="$DEFAULTS;$stack_defaults"
+    fi
     # set-target always runs fullclean, so only a fresh build dir gets it. A build
     # dir without a CMakeCache.txt (a configure that failed, say) is removed first:
     # fullclean refuses to clear one, and this directory is the script's own.
@@ -97,6 +125,14 @@ if [ "$BUILD" = "1" ]; then
     fi
     idf.py -C "$PROJ" -B "$BUILD_DIR" -DSDKCONFIG="$BUILD_DIR/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="$DEFAULTS" "${actions[@]}"
+fi
+# Kconfig drops an out-of-range size (with only a warning) and builds the default, which would test
+# the wrong size under this build's name
+if [ -n "$STACK_SIZE" ] &&
+    ! grep -qx "CONFIG_OPUS_PSEUDOSTACK_SIZE=$STACK_SIZE" "$BUILD_DIR/sdkconfig"; then
+    echo "$BUILD_DIR/sdkconfig does not set CONFIG_OPUS_PSEUDOSTACK_SIZE=$STACK_SIZE" \
+         "(outside the Kconfig range?)" >&2
+    exit 1
 fi
 
 mkdir -p "$WORK"

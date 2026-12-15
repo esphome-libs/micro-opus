@@ -777,7 +777,7 @@ void build_cases(const char* profile, std::vector<Case>& out) {
     }
     if (strcmp(profile, "wrapper") == 0) {
         // OpusPacketDecoder with 10 and 20 ms output buffers (partial path for longer packets)
-        // and a 120 ms one (always the whole-packet fast path)
+        // and a 120 ms one (the whole-packet fast path, unless PROBE_GSS is below its size)
         for (uint16_t buf : {uint16_t{100}, uint16_t{200}, uint16_t{1200}}) {
             for (const StreamRecipe& sr : STREAMS) {
                 for (uint8_t ch = 1; ch <= 2; ++ch) {

@@ -35,8 +35,11 @@ menu "Opus Audio Codec"
             help
                 Temporary allocations go on the calling task's stack, so each
                 task using Opus needs as much extra stack as the pseudostack
-                would hold (see "Pseudostack Sizing" in the README).
-                Thread-safe.
+                would hold (see "Pseudostack Sizing" in the README). In
+                floating point the decoders then decode mono and stereo
+                (channel mapping family 0) streams one Opus frame at a time,
+                as below 69632 with a pseudostack. Other streams use the
+                multistream API and need its row in that table. Thread-safe.
 
     endchoice
 
@@ -56,6 +59,12 @@ menu "Opus Audio Codec"
             every mono and stereo use except fixed-point multistream encoding
             with frames over 20 ms. Most uses need less; see "Pseudostack
             Sizing" in the micro-opus README for measured sizes.
+
+            Decoding mono or stereo (channel mapping family 0) streams needs
+            16384 in fixed point. In floating point it needs 32768 (24576 for
+            mono output only), whatever the size of the output buffer: below
+            69632 the decoders decode one Opus frame at a time instead of a
+            whole packet in one call.
 
             Opus does not bounds-check this buffer: too small a size corrupts
             memory instead of reporting an error. OggOpusDecoder checks one

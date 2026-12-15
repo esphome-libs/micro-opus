@@ -165,8 +165,8 @@ public:
  *
  * @note Memory: Allocations live until the decoder is destroyed. reset() keeps them, so a decoder
  *       reused across streams allocates only when something needs more than before: the state
- *       after a switch from mono to stereo, or, with an output buffer smaller than one Opus frame,
- *       the holding buffers (see get_pending_bytes()). To release the memory, destroy the decoder.
+ *       after a switch from mono to stereo, or the holding buffers of a packet decoded one frame at
+ *       a time (see get_pending_bytes()). To release the memory, destroy the decoder.
  *
  * @note Channels: mono and stereo only (Opus channel mapping family 0). A raw stream provides no
  *       channel mapping table, which multistream (> 2 channels) decoding would require.
@@ -304,7 +304,9 @@ public:
     /// @note output_size_bytes and bytes_written are both in bytes, matching the output buffer's
     /// unit.
     /// @note Floating-point builds soft-clip a multi-frame packet per Opus frame when it is split
-    ///       across calls, so audio exceeding full scale can differ from a whole-packet decode.
+    ///       across calls, or always when the pseudostack is below 69632 bytes (such a build
+    ///       decodes one Opus frame at a time to stay within it), so audio exceeding full scale can
+    ///       differ from a whole-packet decode.
     MICRO_OPUS_NODISCARD OpusPacketResult decode(const uint8_t* input, size_t input_len,
                                                  uint8_t* output, size_t output_size_bytes,
                                                  size_t& bytes_written);
@@ -367,9 +369,13 @@ public:
     ///
     /// Nonzero only when the output buffer was smaller than the packet; see decode().
     ///
-    /// @note An output buffer smaller than one Opus frame (3840 bytes for 20 ms at 48 kHz stereo)
-    ///       makes the decoder allocate a holding buffer of one Opus frame, plus a copy of the
-    ///       packet when it has several frames.
+    /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
+    ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
+    ///       alloca mode. Then the
+    ///       decoder keeps a copy of a packet that has several frames, and decodes a frame that
+    ///       doesn't fit the space left (any frame, with a buffer smaller than one Opus frame:
+    ///       3840 bytes for 20 ms at 48 kHz stereo) into a holding buffer of one Opus frame. Either
+    ///       allocation can fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED.
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;
