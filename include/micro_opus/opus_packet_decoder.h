@@ -310,10 +310,10 @@ public:
     ///
     /// @note output_size_bytes and bytes_written are both in bytes, matching the output buffer's
     /// unit.
-    /// @note Floating-point builds soft-clip a multi-frame packet per Opus frame when it is split
-    ///       across calls, or always when the pseudostack is below 69632 bytes (such a build
-    ///       decodes one Opus frame at a time to stay within it), so audio exceeding full scale can
-    ///       differ from a whole-packet decode.
+    /// @note Floating-point builds soft-clip a packet per unit (each Opus frame, or each 20 ms part
+    ///       of a 40 or 60 ms SILK frame) when it is split across calls, or always when the
+    ///       pseudostack is below 69632 bytes (such a build decodes one unit at a time to stay
+    ///       within it), so audio exceeding full scale can differ from a whole-packet decode.
     MICRO_OPUS_NODISCARD OpusPacketResult decode(const uint8_t* input, size_t input_len,
                                                  uint8_t* output, size_t output_size_bytes,
                                                  size_t& bytes_written);
@@ -376,16 +376,15 @@ public:
     ///
     /// Nonzero only when the output buffer was smaller than the packet; see decode().
     ///
-    /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
+    /// @note A packet that doesn't fit the output buffer is decoded one unit at a time, as is
     ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
-    ///       alloca mode. Then, whenever the space left in a call can't take the next Opus frame,
-    ///       the decoder allocates a holding buffer of one Opus frame. Frame durations vary by
-    ///       packet (2.5 to 60 ms), so a buffer that is a whole number of 20 ms frames (3840 bytes
-    ///       each at 48 kHz stereo) still needs it for a 40 or 60 ms SILK frame; only a buffer that
-    ///       holds a whole packet never does. A multi-frame packet whose frames don't all start in
-    ///       the buffer is also copied, for the later calls. Either allocation can fail with
-    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and fails the
-    ///       stream (see OpusPacketResult).
+    ///       alloca mode. A unit is an Opus frame of 20 ms or less, or a 20 ms part of a 40 or
+    ///       60 ms SILK frame. Whenever the space left in a call can't take the next unit, the
+    ///       decoder allocates a holding buffer of one unit, at most 20 ms (3840 bytes at 48 kHz
+    ///       stereo); only a buffer that holds a whole packet never needs it. A packet whose units
+    ///       don't all start in the buffer is also copied, for the later calls. Either allocation
+    ///       can fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and
+    ///       fails the stream (see OpusPacketResult).
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;

@@ -21,6 +21,7 @@
 // frames of 0 and 1 bytes (concealment), the 1275-byte limit, an output buffer too small for the
 // frame, and bad arguments. Built against both the fixed-point and floating-point libraries.
 
+#include "micro_opus/opus_packet_decoder.h"
 #include "opus.h"
 
 #include <cmath>
@@ -331,13 +332,21 @@ void test_limits() {
 // SILK fades), hand off to CELT (SILK -> CELT redundancy at the end), and change bandwidth inside
 // SILK (redundancy decoded but not applied). Every frame of every packet goes through all three
 // decoders; 60 ms frames are also lost (0 bytes) once in a while, which conceals in parts.
-void test_mode_switches(int out_channels) {
-    std::printf("Mode switches with 40/60 ms SILK, %s output\n",
-                out_channels == 1 ? "mono" : "stereo");
-    constexpr int FORCE_MODE = 11002;  // OPUS_SET_FORCE_MODE_REQUEST (opus_private.h)
-    constexpr int SILK = 1000;
-    constexpr int HYBRID = 1001;
-    constexpr int CELT = 1002;
+constexpr int FORCE_MODE = 11002;  // OPUS_SET_FORCE_MODE_REQUEST (opus_private.h)
+constexpr int MODE_SILK = 1000;
+constexpr int MODE_HYBRID = 1001;
+constexpr int MODE_CELT = 1002;
+
+// Mode of a packet from its TOC
+int toc_mode(uint8_t toc) {
+    const int config = toc >> 3;
+    return (config < 12) ? MODE_SILK : (config < 16) ? MODE_HYBRID : MODE_CELT;
+}
+
+std::vector<std::vector<uint8_t>> encode_mode_switch_stream() {
+    constexpr int SILK = MODE_SILK;
+    constexpr int HYBRID = MODE_HYBRID;
+    constexpr int CELT = MODE_CELT;
     struct Segment {
         int mode;
         int frame_samples;
@@ -365,7 +374,7 @@ void test_mode_switches(int out_channels) {
     OpusEncoder* enc = opus_encoder_create(SAMPLE_RATE, CHANNELS, OPUS_APPLICATION_AUDIO, &err);
     if (enc == nullptr || err != OPUS_OK) {
         check(false, "mode switches: encoder created");
-        return;
+        return {};
     }
     std::vector<std::vector<uint8_t>> packets;
     std::vector<int16_t> pcm;
@@ -400,15 +409,27 @@ void test_mode_switches(int out_channels) {
         }
     }
     opus_encoder_destroy(enc);
+    return packets;
+}
 
-    // Decode every frame of every packet through the three decoders. Count split SILK frames that
-    // follow CELT or hybrid output, the case whose start the first part has to finish early.
-    Pair pair(0, out_channels);
-    int prev_mode = 0;
+// Decode the packets in the given order through the three decoders, every frame of each. With
+// lose_every > 0, every lose_every-th split frame (at lose_phase) is lost: a 0-byte frame conceals
+// its duration. Counts split SILK frames decoded (not lost) right after CELT or hybrid output, the
+// case whose start the first part has to finish early.
+struct SequenceCounts {
     int after_celt = 0;
     int after_hybrid = 0;
-    for (size_t p = 0; p < packets.size(); ++p) {
-        const std::vector<uint8_t>& pkt = packets[p];
+    size_t split_frames = 0;
+};
+
+SequenceCounts decode_sequence(const std::vector<std::vector<uint8_t>>& packets,
+                               const std::vector<size_t>& order, int out_channels,
+                               size_t lose_every, const char* label) {
+    SequenceCounts counts;
+    Pair pair(0, out_channels);
+    int prev_mode = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        const std::vector<uint8_t>& pkt = packets[order[i]];
         const unsigned char* frames[48];
         opus_int16 sizes[48];
         unsigned char toc = 0;
@@ -418,28 +439,186 @@ void test_mode_switches(int out_channels) {
             check(false, "mode switches: packet parses");
             continue;
         }
-        const int config = toc >> 3;
-        const int mode = (config < 12) ? SILK : (config < 16) ? HYBRID : CELT;
+        const int mode = toc_mode(toc);
         const bool split = opus_decode_single_frame_parts(toc) > 1;
-        if (split && prev_mode == CELT) {
-            ++after_celt;
+        const bool lose = split && lose_every > 0 && i % lose_every == 3;
+        if (split && !lose && prev_mode == MODE_CELT) {
+            ++counts.after_celt;
         }
-        if (split && prev_mode == HYBRID) {
-            ++after_hybrid;
+        if (split && !lose && prev_mode == MODE_HYBRID) {
+            ++counts.after_hybrid;
         }
         for (int f = 0; f < count; ++f) {
-            // Every seventh split frame is lost: a 0-byte frame conceals its duration
-            const bool lose = split && p % 7 == 3;
-            pair.decode(toc, toc, frames[f], lose ? 0 : sizes[f], MAX_FRAME_SAMPLES,
-                        lose ? "mode switches, lost frame" : "mode switches");
+            pair.decode(toc, toc, frames[f], lose ? 0 : sizes[f], MAX_FRAME_SAMPLES, label);
         }
         prev_mode = mode;
     }
-    check(after_celt > 0, "mode switches: a split SILK frame follows CELT");
-    check(after_hybrid > 0, "mode switches: a split SILK frame follows hybrid");
-    check(pair.split_frames() > 10, "mode switches: many frames split");
+    counts.split_frames = pair.split_frames();
+    return counts;
+}
+
+// A stream that switches between CELT, hybrid and SILK with 40 and 60 ms SILK frames, so split
+// SILK frames follow CELT and hybrid frames (CELT -> SILK redundancy, hybrid -> SILK fades), hand
+// off to CELT (SILK -> CELT redundancy at the end), and change bandwidth inside SILK (redundancy
+// decoded but not applied); 60 ms frames are also lost once in a while, which conceals in parts.
+// Two spliced orders reach what the encoder never makes: CELT straight into a SILK frame without
+// redundancy (the transition fade), and the SILK -> CELT hand-off frame straight into the next
+// split SILK frame (a SILK frame after one that ended with redundancy).
+void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int out_channels) {
+    std::printf("Mode switches with 40/60 ms SILK, %s output\n",
+                out_channels == 1 ? "mono" : "stereo");
+    std::vector<size_t> all(packets.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+        all[i] = i;
+    }
+    const SequenceCounts counts = decode_sequence(packets, all, out_channels, 7, "mode switches");
+    check(counts.after_celt > 0, "mode switches: a split SILK frame follows CELT");
+    check(counts.after_hybrid > 0, "mode switches: a split SILK frame follows hybrid");
+    check(counts.split_frames > 10, "mode switches: many frames split");
     std::printf("  %zu packets, %zu split frames, %d after CELT, %d after hybrid\n", packets.size(),
-                pair.split_frames(), after_celt, after_hybrid);
+                counts.split_frames, counts.after_celt, counts.after_hybrid);
+
+    // Splice: the first CELT packet, then a split SILK frame that follows another SILK frame in
+    // the stream (so it carries no CELT -> SILK redundancy)
+    auto split_silk = [&packets](size_t i) {
+        return toc_mode(packets[i][0]) == MODE_SILK &&
+               opus_decode_single_frame_parts(packets[i][0]) > 1;
+    };
+    size_t celt = packets.size();
+    size_t steady = packets.size();
+    for (size_t i = 0; i < packets.size(); ++i) {
+        if (celt == packets.size() && toc_mode(packets[i][0]) == MODE_CELT) {
+            celt = i;
+        }
+        if (steady == packets.size() && i > 0 && split_silk(i) && split_silk(i - 1)) {
+            steady = i;
+        }
+    }
+    check(celt < packets.size() && steady < packets.size(), "splice: packets found");
+    if (celt < packets.size() && steady < packets.size()) {
+        decode_sequence(packets, {celt, steady, steady + 1}, out_channels, 0,
+                        "splice, CELT -> SILK without redundancy");
+    }
+
+    // Splice: the SILK frame that hands off to CELT (split SILK followed by CELT), then the next
+    // split SILK frame after the CELT run, skipping the CELT packets
+    size_t handoff = packets.size();
+    for (size_t i = 0; i + 1 < packets.size(); ++i) {
+        if (split_silk(i) && toc_mode(packets[i + 1][0]) == MODE_CELT) {
+            handoff = i;
+            break;
+        }
+    }
+    size_t next_silk = packets.size();
+    for (size_t i = handoff + 1; i < packets.size(); ++i) {
+        if (split_silk(i)) {
+            next_silk = i;
+            break;
+        }
+    }
+    check(handoff < packets.size() && next_silk < packets.size(), "splice: hand-off found");
+    if (handoff < packets.size() && next_silk < packets.size()) {
+        decode_sequence(packets, {handoff, next_silk}, out_channels, 0,
+                        "splice, SILK -> CELT hand-off then SILK");
+    }
+}
+
+// The mode-switch stream through OpusPacketDecoder with buffers smaller than a packet (so split
+// SILK frames decode in 20 ms units, some through the holding buffer and across calls) must give
+// the bytes a whole-packet buffer gives
+void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
+                               uint8_t out_channels) {
+    std::printf("OpusPacketDecoder, mode switches, %s output\n",
+                out_channels == 1 ? "mono" : "stereo");
+    const size_t frame_bytes = static_cast<size_t>(out_channels) * sizeof(int16_t);
+    auto run = [&](size_t buffer_bytes, std::vector<uint8_t>& pcm) {
+        micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, out_channels);
+        std::vector<uint8_t> out(buffer_bytes);
+        for (const std::vector<uint8_t>& packet : packets) {
+            size_t written = 0;
+            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written) !=
+                micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                return false;
+            }
+            pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
+            for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
+                if (guard > 10000 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
+                                         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                    return false;
+                }
+                pcm.insert(pcm.end(), out.begin(),
+                           out.begin() + static_cast<std::ptrdiff_t>(written));
+            }
+        }
+        return true;
+    };
+    std::vector<uint8_t> reference;
+    check(run(static_cast<size_t>(5760) * frame_bytes, reference), "whole-packet buffer decodes");
+    // 10 ms, 25 ms (part of a 20 ms unit left over each call), one 20 ms unit, and 4 frames
+    const size_t sizes[] = {480 * frame_bytes, 1200 * frame_bytes, 960 * frame_bytes,
+                            4 * frame_bytes};
+    for (const size_t buffer_bytes : sizes) {
+        std::vector<uint8_t> pcm;
+        char message[120];
+        std::snprintf(message, sizeof(message), "%zu-byte buffer matches a whole-packet buffer",
+                      buffer_bytes);
+        check(run(buffer_bytes, pcm) && pcm == reference, message);
+    }
+}
+
+// opus_decode_single_frame_part() refuses calls out of order, leaving the decoder as it was
+void test_part_errors() {
+    std::printf("Part API errors\n");
+    const Config config = {"SILK 60 ms", OPUS_APPLICATION_VOIP, 12000, 2880};
+    const std::vector<std::vector<uint8_t>> packets = encode(config, 2);
+    if (packets.size() < 2) {
+        return;
+    }
+    const std::vector<uint8_t>& packet = packets[0];
+    const uint8_t toc = packet[0];
+    const uint8_t* frame = packet.data() + 1;
+    const auto len = static_cast<opus_int32>(packet.size() - 1);
+    check(opus_decode_single_frame_parts(toc) == 3, "60 ms SILK: 3 parts");
+    int err = 0;
+    OpusDecoder* dec = opus_decoder_create(SAMPLE_RATE, CHANNELS, &err);
+    if (dec == nullptr) {
+        check(false, "decoder created");
+        return;
+    }
+    std::vector<int16_t> pcm(static_cast<size_t>(960) * CHANNELS);
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 960) == OPUS_BAD_ARG,
+          "a later part with no frame begun: OPUS_BAD_ARG");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 1, pcm.data(), 959) ==
+              OPUS_BUFFER_TOO_SMALL,
+          "less than 20 ms of room: OPUS_BUFFER_TOO_SMALL");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 1, pcm.data(), 960) == 960,
+          "first part: 20 ms");
+    check(
+        opus_decode_single_frame_part(dec, toc, frame, len - 1, 0, pcm.data(), 960) == OPUS_BAD_ARG,
+        "a later part with another length: OPUS_BAD_ARG");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 959) ==
+              OPUS_BUFFER_TOO_SMALL,
+          "a later part with less than 20 ms of room: OPUS_BUFFER_TOO_SMALL");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 960) == 960 &&
+              opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 960) == 960,
+          "second and third parts: 20 ms each, after the refused calls");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 960) == OPUS_BAD_ARG,
+          "a part after the last: OPUS_BAD_ARG");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 1, pcm.data(), 960) == 960,
+          "a new frame begins");
+    // OPUS_RESET_STATE casts C-style inside the vendored libopus macro (opus_defines.h)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+    opus_decoder_ctl(dec, OPUS_RESET_STATE);
+#pragma GCC diagnostic pop
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 0, pcm.data(), 960) == OPUS_BAD_ARG,
+          "a later part after OPUS_RESET_STATE: OPUS_BAD_ARG");
+    const uint8_t celt_toc = 0xFC;  // CELT FB 20 ms: not split
+    check(opus_decode_single_frame_parts(celt_toc) == 1, "CELT 20 ms: 1 part");
+    check(opus_decode_single_frame_part(dec, celt_toc, frame, len, 0, pcm.data(), 960) ==
+              OPUS_BAD_ARG,
+          "an unsplit frame with first_part 0: OPUS_BAD_ARG");
+    opus_decoder_destroy(dec);
 }
 
 }  // namespace
@@ -465,8 +644,12 @@ int main() {
         test_config(config, 2);
         test_config(config, 1);
     }
-    test_mode_switches(2);
-    test_mode_switches(1);
+    const std::vector<std::vector<uint8_t>> switches = encode_mode_switch_stream();
+    test_mode_switches(switches, 2);
+    test_mode_switches(switches, 1);
+    test_packet_decoder_parts(switches, 2);
+    test_packet_decoder_parts(switches, 1);
+    test_part_errors();
     test_limits();
 
     if (g_failures > 0) {
