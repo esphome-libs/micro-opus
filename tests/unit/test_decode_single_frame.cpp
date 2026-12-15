@@ -110,11 +110,14 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
 // opus_decode_single_frame()
 class Pair {
 public:
-    explicit Pair(int gain_q8 = 0) {
+    // channels is the decoders' output channel count; the stream is stereo, so mono output
+    // exercises libopus's downmix (and, in floating point, conversion and soft clipping of it)
+    explicit Pair(int gain_q8 = 0, int channels = CHANNELS)
+        : channels_(static_cast<size_t>(channels)) {
         int err_a = 0;
         int err_b = 0;
-        whole_ = opus_decoder_create(SAMPLE_RATE, CHANNELS, &err_a);
-        single_ = opus_decoder_create(SAMPLE_RATE, CHANNELS, &err_b);
+        whole_ = opus_decoder_create(SAMPLE_RATE, channels, &err_a);
+        single_ = opus_decoder_create(SAMPLE_RATE, channels, &err_b);
         check(err_a == OPUS_OK && err_b == OPUS_OK, "decoders created");
         // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h)
 #pragma GCC diagnostic push
@@ -138,7 +141,7 @@ public:
         std::vector<uint8_t> code0;
         code0.push_back(static_cast<uint8_t>(toc & 0xFCU));
         code0.insert(code0.end(), frame, frame + len);
-        std::vector<int16_t> pcm_whole(static_cast<size_t>(MAX_FRAME_SAMPLES) * CHANNELS, 0);
+        std::vector<int16_t> pcm_whole(static_cast<size_t>(MAX_FRAME_SAMPLES) * channels_, 0);
         std::vector<int16_t> pcm_single(pcm_whole.size(), 0);
 
         const int whole = opus_decode(whole_, code0.data(), static_cast<opus_int32>(code0.size()),
@@ -189,18 +192,19 @@ public:
     }
 
 private:
+    size_t channels_ = CHANNELS;
     OpusDecoder* whole_ = nullptr;
     OpusDecoder* single_ = nullptr;
     size_t full_scale_samples_ = 0;
 };
 
-void test_config(const Config& config) {
-    std::printf("%s\n", config.name);
+void test_config(const Config& config, int out_channels) {
+    std::printf("%s, %s output\n", config.name, out_channels == 1 ? "mono" : "stereo");
     const std::vector<std::vector<uint8_t>> packets = encode(config, 12);
     if (packets.empty()) {
         return;
     }
-    Pair pair(config.gain_q8);
+    Pair pair(config.gain_q8, out_channels);
     for (size_t p = 0; p < packets.size(); ++p) {
         const std::vector<uint8_t>& packet = packets[p];
         const uint8_t toc = packet[0];
@@ -283,7 +287,8 @@ int main() {
          3.6},
     };
     for (const Config& config : configs) {
-        test_config(config);
+        test_config(config, 2);
+        test_config(config, 1);
     }
     test_limits();
 
