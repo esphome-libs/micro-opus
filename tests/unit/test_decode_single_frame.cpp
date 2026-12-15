@@ -16,7 +16,8 @@
 // opus_decode() on the equivalent code 0 packet: the TOC followed by the frame's bytes. Two
 // decoders run side by side, one per function, and must agree on every return value, every PCM
 // sample, and the decoder state after each call (final range and last packet duration). Covers
-// SILK, hybrid and CELT frames of several durations, the TOC's frame-count bits being ignored,
+// SILK, hybrid and CELT frames of several durations, loud frames whose output goes past full
+// scale (where floating point soft-clips), the TOC's frame-count bits being ignored,
 // frames of 0 and 1 bytes (concealment), the 1275-byte limit, an output buffer too small for the
 // frame, and bad arguments. Built against both the fixed-point and floating-point libraries.
 
@@ -48,6 +49,8 @@ struct Config {
     int application;
     opus_int32 bitrate;
     int frame_samples;
+    double amplitude = 1.0;  // Of the input, relative to the default level
+    int gain_q8 = 0;         // Decoder output gain (OPUS_SET_GAIN), Q7.8 dB
 };
 
 // Code 0 packets (TOC + one frame) for a configuration, from a sine sweep
@@ -72,9 +75,9 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
             const double t = static_cast<double>(p * config.frame_samples + i) / SAMPLE_RATE;
             const double freq = 200.0 + 40.0 * static_cast<double>(p);
             pcm[static_cast<size_t>(i) * CHANNELS] =
-                static_cast<int16_t>(9000.0 * std::sin(2.0 * PI * freq * t));
-            pcm[static_cast<size_t>(i) * CHANNELS + 1] =
-                static_cast<int16_t>(7000.0 * std::sin(2.0 * PI * freq * 1.5 * t));
+                static_cast<int16_t>(config.amplitude * 9000.0 * std::sin(2.0 * PI * freq * t));
+            pcm[static_cast<size_t>(i) * CHANNELS + 1] = static_cast<int16_t>(
+                config.amplitude * 7000.0 * std::sin(2.0 * PI * freq * 1.5 * t));
         }
         const int len = opus_encode(enc, pcm.data(), config.frame_samples, packet.data(),
                                     static_cast<opus_int32>(packet.size()));
@@ -93,12 +96,18 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
 // opus_decode_single_frame()
 class Pair {
 public:
-    Pair() {
+    explicit Pair(int gain_q8 = 0) {
         int err_a = 0;
         int err_b = 0;
         whole_ = opus_decoder_create(SAMPLE_RATE, CHANNELS, &err_a);
         single_ = opus_decoder_create(SAMPLE_RATE, CHANNELS, &err_b);
         check(err_a == OPUS_OK && err_b == OPUS_OK, "decoders created");
+        // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+        opus_decoder_ctl(whole_, OPUS_SET_GAIN(gain_q8));
+        opus_decoder_ctl(single_, OPUS_SET_GAIN(gain_q8));
+#pragma GCC diagnostic pop
     }
     ~Pair() {
         opus_decoder_destroy(whole_);
@@ -129,7 +138,17 @@ public:
         std::snprintf(message, sizeof(message), "%s: same PCM", label);
         check(pcm_whole == pcm_single, message);
         same_state(label);
+        for (const int16_t sample : pcm_whole) {
+            if (sample >= 32000 || sample <= -32000) {
+                ++full_scale_samples_;
+            }
+        }
         return whole;
+    }
+
+    // Output samples at or near full scale so far, where floating point soft-clips
+    size_t full_scale_samples() const {
+        return full_scale_samples_;
     }
 
     // Final range and last packet duration agree
@@ -158,6 +177,7 @@ public:
 private:
     OpusDecoder* whole_ = nullptr;
     OpusDecoder* single_ = nullptr;
+    size_t full_scale_samples_ = 0;
 };
 
 void test_config(const Config& config) {
@@ -166,7 +186,7 @@ void test_config(const Config& config) {
     if (packets.empty()) {
         return;
     }
-    Pair pair;
+    Pair pair(config.gain_q8);
     for (size_t p = 0; p < packets.size(); ++p) {
         const std::vector<uint8_t>& packet = packets[p];
         const uint8_t toc = packet[0];
@@ -196,6 +216,11 @@ void test_config(const Config& config) {
             pair.decode(toc, toc_for_single, packet.data() + 1, 1, MAX_FRAME_SAMPLES,
                         "1-byte frame");
         }
+    }
+    if (config.gain_q8 > 0) {
+        // The loud cases are there to drive output past full scale, where floating point
+        // soft-clips each frame (keeping its memory across frames) as opus_decode() does
+        check(pair.full_scale_samples() > 0, "loud: output reaches full scale");
     }
 }
 
@@ -233,6 +258,11 @@ int main() {
         {"CELT (low delay, 96 kbit/s), 20 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 96000, 960},
         {"CELT (low delay, 64 kbit/s), 2.5 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 64000, 120},
         {"CELT (low delay, 64 kbit/s), 10 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 64000, 480},
+        // Full-scale input and +6 dB of decoder gain, so the output goes past full scale
+        {"Loud CELT (low delay, 96 kbit/s), 20 ms, +6 dB", OPUS_APPLICATION_RESTRICTED_LOWDELAY,
+         96000, 960, 3.6, 6 * 256},
+        {"Loud SILK (VoIP, 24 kbit/s), 60 ms, +6 dB", OPUS_APPLICATION_VOIP, 24000, 2880, 3.6,
+         6 * 256},
     };
     for (const Config& config : configs) {
         test_config(config);
