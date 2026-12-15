@@ -833,7 +833,13 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
 
     // Pending output goes out before any more input is read
     if (packet_in_flight_) {
-        return emit_audio(0, output, output_size, samples_decoded);
+        OggOpusResult result = emit_audio(0, output, output_size, samples_decoded);
+        if (result != OGG_OPUS_OK || packet_in_flight_ || samples_decoded > 0 || input_len == 0) {
+            return result;
+        }
+        // The packet ended with nothing to output: the rest of a rejected packet or a trimmed
+        // tail that a failed allocation left to drop. Go on to the input in this call, so the call
+        // still makes progress.
     }
 
     // RFC 7845 Section 3: Enforce end of stream validation
