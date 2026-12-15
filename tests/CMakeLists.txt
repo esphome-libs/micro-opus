@@ -121,7 +121,7 @@ micro_opus_add_unit_test(test_silent_channels)   # OggOpusDecoder channel mappin
 micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunked buffering
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
-micro_opus_add_unit_test(test_alloc_retry)       # Multistream allocation failure is retryable
+micro_opus_add_unit_test(test_alloc_retry)       # Allocation failures are retryable
 micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
 micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream

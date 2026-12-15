@@ -1,0 +1,139 @@
+--- a/include/opus.h
++++ b/include/opus.h
+@@ -521,6 +521,28 @@
+     int frame_size,
+     int decode_fec
+ ) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(4);
++
++/** microOpus extension: decode one Opus frame of a packet, with the packet's TOC byte given apart.
++  * Produces the same output and decoder state as opus_decode() on a code 0 packet made of \a toc
++  * followed by the frame's bytes, without building that packet. Use it to decode the frames of a
++  * multi-frame packet one at a time (each frame of a packet uses the packet's TOC).
++  * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
++  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte (its frame-count bits are ignored)
++  * @param [in] frame <tt>char*</tt>: The frame's bytes, without TOC or length header
++  * @param [in] len <tt>opus_int32</tt>: Number of bytes in the frame (0 to 1275)
++  * @param [out] pcm <tt>opus_int16*</tt>: Output signal (interleaved if 2 channels)
++  * @param [in] frame_size Number of samples per channel of available space in \a pcm; must hold
++  *  the TOC's frame duration
++  * @returns Number of decoded samples per channel or @ref opus_errorcodes
++  */
++OPUS_EXPORT OPUS_WARN_UNUSED_RESULT int opus_decode_single_frame(
++    OpusDecoder *st,
++    unsigned char toc,
++    const unsigned char *frame,
++    opus_int32 len,
++    opus_int16 *pcm,
++    int frame_size
++) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(5);
+
+ /** Decode an Opus packet.
+   * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
+--- a/src/opus_decoder.c
++++ b/src/opus_decoder.c
+@@ -931,8 +931,105 @@
+        RESTORE_STACK;
+        return ret;
+ }
++#endif
++
++/* microOpus extension: decode one Opus frame of a packet, given the packet's TOC byte separately.
++   This is the per-frame step of opus_decode_native(): it sets the mode, bandwidth, frame size and
++   stream channels from the TOC, then decodes the frame's bytes (no TOC, no length header). The
++   result is the same as opus_decode() on a code 0 packet built from the TOC and the frame, without
++   building one. */
++static int opus_decode_single_frame_native(OpusDecoder *st, unsigned char toc,
++      const unsigned char *frame, opus_int32 len, opus_res *pcm, int frame_size, int soft_clip)
++{
++   int ret;
++   int packet_frame_size;
++#ifdef ENABLE_QEXT
++   opus_extension_data ext;
+ #endif
++   VALIDATE_OPUS_DECODER(st);
++   if (len<0 || (frame==NULL && len>0))
++      return OPUS_BAD_ARG;
++   /* Same limit opus_packet_parse_impl() applies to a code 0 frame */
++   if (len>1275)
++      return OPUS_INVALID_PACKET;
++
++   packet_frame_size = opus_packet_get_samples_per_frame(&toc, st->Fs);
++   if (packet_frame_size > frame_size)
++      return OPUS_BUFFER_TOO_SMALL;
++
++   /* Update the state as the last step to avoid updating it on an invalid packet */
++   st->mode = opus_packet_get_mode(&toc);
++   st->bandwidth = opus_packet_get_bandwidth(&toc);
++   st->frame_size = packet_frame_size;
++   st->stream_channels = opus_packet_get_nb_channels(&toc);
+
++#ifdef ENABLE_QEXT
++   /* A lone frame carries no padding, so no extensions */
++   ext.frame = -1;
++   ext.data = NULL;
++   ext.len = 0;
++   ext.id = -1;
++#endif
++   ret = opus_decode_frame(st, frame, len, pcm, frame_size, 0 ARG_QEXT(&ext));
++   if (ret<0)
++      return ret;
++   celt_assert(ret==packet_frame_size);
++   st->last_packet_duration = ret;
++   if (OPUS_CHECK_ARRAY(pcm, ret*st->channels))
++      OPUS_PRINT_INT(ret);
++#ifndef FIXED_POINT
++   if (soft_clip)
++      opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
++   else
++      st->softclip_mem[0]=st->softclip_mem[1]=0;
++#else
++   (void)soft_clip;
++#endif
++   return ret;
++}
++
++#if defined(FIXED_POINT) && !defined(ENABLE_RES24)
++int opus_decode_single_frame(OpusDecoder *st, unsigned char toc, const unsigned char *frame,
++      opus_int32 len, opus_int16 *pcm, int frame_size)
++{
++   if(frame_size<=0)
++      return OPUS_BAD_ARG;
++   return opus_decode_single_frame_native(st, toc, frame, len, pcm, frame_size, 0);
++}
++#else
++int opus_decode_single_frame(OpusDecoder *st, unsigned char toc, const unsigned char *frame,
++      opus_int32 len, opus_int16 *pcm, int frame_size)
++{
++   VARDECL(opus_res, out);
++   int ret;
++   ALLOC_STACK;
++
++   if(frame_size<=0)
++   {
++      RESTORE_STACK;
++      return OPUS_BAD_ARG;
++   }
++   /* As opus_decode() does for a packet: size the scratch for this frame, not the whole buffer */
++   frame_size = IMIN(frame_size, opus_packet_get_samples_per_frame(&toc, st->Fs));
++   celt_assert(st->channels == 1 || st->channels == 2);
++   ALLOC(out, frame_size*st->channels, opus_res);
++
++   ret = opus_decode_single_frame_native(st, toc, frame, len, out, frame_size, OPTIONAL_CLIP);
++   if (ret > 0)
++   {
++# if defined(FIXED_POINT)
++      int i;
++      for (i=0;i<ret*st->channels;i++)
++         pcm[i] = RES2INT16(out[i]);
++# else
++      celt_float2int16(out, pcm, ret*st->channels, st->arch);
++# endif
++   }
++   RESTORE_STACK;
++   return ret;
++}
++#endif
++
+ #if defined(FIXED_POINT) && defined(ENABLE_RES24)
+ int opus_decode24(OpusDecoder *st, const unsigned char *data,
+       opus_int32 len, opus_int32 *pcm, int frame_size, int decode_fec)

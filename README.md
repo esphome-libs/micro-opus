@@ -143,7 +143,7 @@ See the [encode benchmark example](examples/encode_benchmark) for a complete wor
 
 ### Ogg Opus Decoding (C++)
 
-The `OggOpusDecoder` is a portable C++ wrapper that works on any platform, not just ESP32. It can be used with the unmodified upstream Opus library and provides efficient streaming decode with zero-copy optimization via [micro-ogg-demuxer](https://github.com/esphome-libs/micro-ogg-demuxer).
+The `OggOpusDecoder` is a portable C++ wrapper that works on any platform, not just ESP32. It builds against this component's patched Opus (the partial-output path uses `opus_decode_single_frame()`, added by `patches/diffs/opus_decode_single_frame.patch`) and provides efficient streaming decode with zero-copy optimization via [micro-ogg-demuxer](https://github.com/esphome-libs/micro-ogg-demuxer).
 
 ```cpp
 #include "micro_opus/ogg_opus_decoder.h"
@@ -192,7 +192,7 @@ See the [decode benchmark example](examples/decode_benchmark) for a complete wor
 
 Both decoders accept an output buffer smaller than a packet, down to one frame (`channels * 2` bytes). If a packet does not fit, `decode()` fills the buffer and keeps the rest pending; the following calls output more of it without consuming input. Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacketDecoder`) is 0, including after your input runs out, or the end of the stream is lost.
 
-A buffer that holds a whole packet costs nothing extra, except in floating-point builds with a pseudostack below 69,632 bytes or in alloca mode, which decode one Opus frame at a time (see [Pseudostack Sizing](#pseudostack-sizing)). Whenever a packet with several frames is decoded one frame at a time, the decoder keeps a copy of it. When the space left in the buffer can't hold the next Opus frame, the decoder decodes that frame into a one-frame holding buffer; a buffer smaller than one Opus frame (3,840 bytes for 20 ms at 48 kHz stereo) always needs it.
+A buffer that holds a whole packet costs nothing extra. That holds in floating-point builds with a pseudostack below 69,632 bytes or in alloca mode too, which decode one Opus frame at a time (see [Pseudostack Sizing](#pseudostack-sizing)), reading every frame straight from the input. A buffer that isn't a whole number of Opus frames (3,840 bytes per 20 ms frame at 48 kHz stereo) makes the decoder allocate a one-frame holding buffer for the frame that doesn't fit. A multi-frame packet is also copied when some of its frames don't start in the first call, since later calls get no input.
 
 Multistream streams (more than two channels, or any channel mapping family other than 0) still need a buffer of `get_required_output_buffer_size()` bytes. In floating-point builds, a multi-frame packet decoded one frame at a time is soft-clipped per Opus frame, so audio exceeding full scale can differ from a whole-packet decode.
 
@@ -205,7 +205,7 @@ Multistream streams (more than two channels, or any channel mapping family other
 | Pseudostack | 57,344 bytes (fixed-point) / 120,000 (floating-point) per thread by default | Working memory during encode/decode; see [Pseudostack Sizing](#pseudostack-sizing) |
 | Encoder/decoder state | ~15-50KB per instance | Plus shared tables |
 | Task stack | ~4KB beyond the task's own use | ~20KB for a floating-point encoder that uses SILK or hybrid mode |
-| Pending output | Up to one Opus frame + one packet | The frame when the space left in the output buffer can't hold the next Opus frame; the packet when a multi-frame packet is decoded one frame at a time (see [Small Output Buffers](#small-output-buffers)) |
+| Pending output | Up to one Opus frame + one packet | The frame when the space left in the output buffer can't hold the next Opus frame; the packet when some frames of a multi-frame packet are left for later calls (see [Small Output Buffers](#small-output-buffers)) |
 
 Both decoders allocate on first use and keep their memory until destroyed. `reset()` reuses it for the next stream, even one with a different channel count or layout, so decoding another stream of the same kind allocates nothing; memory grows only when a stream needs more than any before it, and then stays at that size (a stream with many multistream channels keeps its larger state after `reset()`). Destroy the decoder to free it.
 

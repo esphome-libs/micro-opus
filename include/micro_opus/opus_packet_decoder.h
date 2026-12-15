@@ -371,11 +371,11 @@ public:
     ///
     /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
     ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
-    ///       alloca mode. Then the
-    ///       decoder keeps a copy of a packet that has several frames, and decodes a frame that
-    ///       doesn't fit the space left (any frame, with a buffer smaller than one Opus frame:
-    ///       3840 bytes for 20 ms at 48 kHz stereo) into a holding buffer of one Opus frame. Either
-    ///       allocation can fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED.
+    ///       alloca mode. Then an output buffer that isn't a whole number of Opus frames (3840
+    ///       bytes per 20 ms frame at 48 kHz stereo) makes the decoder allocate a holding buffer
+    ///       of one Opus frame, and a multi-frame packet whose frames don't all start in the
+    ///       buffer is copied, for the later calls. Either allocation can fail with
+    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED.
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;
@@ -390,7 +390,7 @@ private:
     OpusPacketResult ensure_decoder();
 
     /// @brief Write the packet in flight frame by frame until the buffer or the packet ends
-    /// @param packet packet_copy_ (multi-frame), the caller's packet (single-frame), or nullptr
+    /// @param packet The caller's packet (first call), packet_copy_ (later calls), or nullptr
     /// (PLC)
     OpusPacketResult emit(const uint8_t* packet, size_t packet_len, uint8_t* output, size_t usable,
                           size_t& bytes_written);

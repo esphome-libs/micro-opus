@@ -60,9 +60,11 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 3. **Thread-safe pseudostack** - Uses C11 `_Thread_local` for per-thread working memory (default 57,344 bytes fixed-point, 120,000 floating-point)
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
 5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
-   time, each re-framed as a code 0 packet (`toc & 0xFC` + frame) for `opus_decode()`; no libopus
-   patch. Floating-point builds with a pseudostack below 69632, or in alloca mode, always take this path, even when the
-   packet fits (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
+   time with `opus_decode_single_frame()` (added by `opus_decode_single_frame.patch`), which takes
+   the packet's TOC apart from the frame bytes, so the input is never written. The packet is copied
+   only when frames are left for later calls. Floating-point builds with a pseudostack below 69632,
+   or in alloca mode, always take this path, even when the packet fits
+   (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
 
 ## Configuration (Kconfig)
 
