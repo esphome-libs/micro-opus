@@ -531,7 +531,8 @@ std::vector<uint8_t> make_ogg_of_packet(const PacketFixture& fixture, uint16_t p
 // Decode stream with a one-Opus-frame buffer, letting `skip` decoder allocations through and
 // failing the next one, and compare with a whole-packet decode that injects nothing
 bool expect_ogg_matches(const char* label, const std::vector<uint8_t>& stream, int skip,
-                        bool allow_rejected, int expected_rejected) {
+                        bool allow_rejected, int expected_rejected, int fails = 1,
+                        int expected_allocation_failures = 0) {
     std::vector<int16_t> reference;
     {
         OggRun run;
@@ -548,13 +549,14 @@ bool expect_ogg_matches(const char* label, const std::vector<uint8_t>& stream, i
     std::vector<int16_t> pcm;
     OggRun run;
     micro_opus::test_hooks::skip_decoder_allocations = skip;
-    micro_opus::test_hooks::fail_decoder_allocations = 1;
+    micro_opus::test_hooks::fail_decoder_allocations = fails;
     bool ok = decode_ogg(decoder, stream, FRAME_BYTES, pcm, run, allow_rejected);
     ok &= micro_opus::test_hooks::fail_decoder_allocations == 0;
     ok &= micro_opus::test_hooks::skip_decoder_allocations == 0;
     micro_opus::test_hooks::fail_decoder_allocations = 0;
     micro_opus::test_hooks::skip_decoder_allocations = 0;
     ok &= run.rejected == expected_rejected;
+    ok &= run.allocation_failures == expected_allocation_failures;
     ok &= run.stalls == 0;
     ok &= pcm == reference;
 
@@ -596,11 +598,24 @@ bool test_ogg_hold_failure(const PacketFixture& fixture) {
         expect_ogg_matches("holding-buffer failure dropping a rejected packet",
                            make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true, 1);
 
+    // As above, but dropping the rest fails again on the next call (emit_audio()'s discard of a
+    // rejected packet, which is mid-stream, so it can't reset): that call reports the failure
+    // with nothing written and keeps the rest in flight, and the call after it carries on.
+    pass &= expect_ogg_matches("holding-buffer failure dropping a rejected packet, twice",
+                               make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true,
+                               1, 2, 1);
+
     // End trimming hides the last two frames of the last packet. Dropping them needs the holding
     // buffer; failing it returns the visible samples and resets the packet decoder, since nothing
     // follows the tail, so the stream ends cleanly.
     pass &= expect_ogg_matches("holding-buffer failure dropping a trimmed tail",
                                make_ogg_of_packet(fixture, 0, {packet, 2 * packet - 2000}), 2,
+                               false, 0);
+
+    // A trim of exactly two frames: the window ends on a frame boundary, where the one-frame
+    // buffer is full, so the tail is dropped as the call ends with nothing more to pull.
+    pass &= expect_ogg_matches("holding-buffer failure dropping a frame-aligned trimmed tail",
+                               make_ogg_of_packet(fixture, 0, {packet, 2 * packet - 1920}), 2,
                                false, 0);
     return pass;
 }
