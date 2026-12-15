@@ -400,6 +400,9 @@ private:
     OpusPacketResult decode_one_frame(const uint8_t* packet, size_t packet_len, uint8_t* dest,
                                       size_t dest_samples, size_t& samples_written);
 
+    /// @brief Whether emit() will decode a unit into hold_ with room output bytes and hold_ empty
+    bool call_needs_hold(size_t room) const;
+
     /// @brief Grow a buffer to at least needed bytes (contents are not kept)
     static bool ensure_buffer(uint8_t*& buffer, size_t& capacity, size_t needed);
 

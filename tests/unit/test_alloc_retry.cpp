@@ -24,9 +24,10 @@
 // outright (an unsupported sample rate) must instead fail as OGG_OPUS_INPUT_INVALID, so a retrying
 // caller can't spin.
 //
-// OpusPacketDecoder's packet copy (a multi-frame packet whose later frames outlive the call) is
-// checked the same way: a failed copy writes nothing and leaves nothing pending, and the retry
-// decodes the packet as a decoder that never failed would.
+// OpusPacketDecoder's packet copy (a multi-frame packet whose later frames outlive the call) and
+// holding buffer (a frame the space left can't take) are checked the same way: a failure writes
+// nothing, and the retry decodes as a decoder that never failed would. A packet whose frames all
+// start in the first call must allocate nothing.
 
 #include "micro_opus/ogg_opus_decoder.h"
 #include "micro_opus/opus_packet_decoder.h"
@@ -320,15 +321,21 @@ std::vector<int16_t> reference_decode(const Layout& layout, const std::vector<ui
     return run.pcm;
 }
 
-// OpusPacketDecoder: a failed packet-copy allocation (a multi-frame packet whose later frames
-// outlive the call) writes nothing and leaves nothing pending, and decoding the same packet again
-// succeeds with the PCM of a decoder that never failed. The copy is the only allocation on this
-// path: the decoder state exists already and a one-frame buffer never uses the holding buffer.
-bool test_packet_copy_failure() {
-    constexpr int GROUP = 6;
-    constexpr size_t FRAME_BYTES = static_cast<size_t>(FRAME_SIZE) * 2 * sizeof(int16_t);
+// OpusPacketDecoder allocations on the partial-output path: the packet copy (a multi-frame packet
+// whose later frames outlive the call) and the holding buffer (a frame the space left can't take).
+// Each is made before any output, so a failure writes nothing and the call can be retried; the
+// retried PCM matches a decoder that never failed. Every decoder first decodes a single-frame
+// packet, so the libopus state already exists and only these buffers can allocate.
+constexpr int GROUP = 6;
+constexpr size_t FRAME_BYTES = static_cast<size_t>(FRAME_SIZE) * 2 * sizeof(int16_t);
 
-    // One single-frame packet to create the decoder state, then one 6-frame (120 ms) packet
+struct PacketFixture {
+    std::vector<uint8_t> first;      // Single-frame (20 ms) packet
+    std::vector<uint8_t> packet;     // GROUP-frame (120 ms) packet that follows it
+    std::vector<uint8_t> reference;  // PCM of packet from a decoder with a whole-packet buffer
+};
+
+bool make_packet_fixture(PacketFixture& fixture) {
     int err = 0;
     OpusEncoder* enc = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &err);
     if (enc == nullptr || err != OPUS_OK) {
@@ -358,54 +365,85 @@ bool test_packet_copy_failure() {
 
     OpusRepacketizer* rp = opus_repacketizer_create();
     for (int f = 1; f <= GROUP; ++f) {
-        if (opus_repacketizer_cat(rp, frames[static_cast<size_t>(f)].data(),
-                                  static_cast<opus_int32>(frames[static_cast<size_t>(f)].size())) !=
+        const std::vector<uint8_t>& frame = frames[static_cast<size_t>(f)];
+        if (opus_repacketizer_cat(rp, frame.data(), static_cast<opus_int32>(frame.size())) !=
             OPUS_OK) {
             opus_repacketizer_destroy(rp);
             std::printf("ERROR: opus_repacketizer_cat failed\n");
             return false;
         }
     }
-    std::vector<uint8_t> packet(8000);
-    const opus_int32 packet_len =
-        opus_repacketizer_out(rp, packet.data(), static_cast<opus_int32>(packet.size()));
+    fixture.packet.resize(8000);
+    const opus_int32 packet_len = opus_repacketizer_out(
+        rp, fixture.packet.data(), static_cast<opus_int32>(fixture.packet.size()));
     opus_repacketizer_destroy(rp);
     if (packet_len <= 0) {
         std::printf("ERROR: opus_repacketizer_out returned %d\n", packet_len);
         return false;
     }
-    packet.resize(static_cast<size_t>(packet_len));
-    const std::vector<uint8_t>& first = frames[0];
+    fixture.packet.resize(static_cast<size_t>(packet_len));
+    fixture.first = frames[0];
 
-    // Reference: a decoder with a whole-packet buffer
-    std::vector<uint8_t> reference(FRAME_BYTES * GROUP);
-    {
-        micro_opus::OpusPacketDecoder decoder(48000, 2);
-        size_t written = 0;
-        if (decoder.decode(first.data(), first.size(), reference.data(), reference.size(),
-                           written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
-            decoder.decode(packet.data(), packet.size(), reference.data(), reference.size(),
-                           written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
-            written != reference.size()) {
-            std::printf("ERROR: reference decode of the 6-frame packet failed\n");
+    fixture.reference.assign(FRAME_BYTES * GROUP, 0);
+    micro_opus::OpusPacketDecoder decoder(48000, 2);
+    size_t written = 0;
+    if (decoder.decode(fixture.first.data(), fixture.first.size(), fixture.reference.data(),
+                       fixture.reference.size(),
+                       written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        decoder.decode(fixture.packet.data(), fixture.packet.size(), fixture.reference.data(),
+                       fixture.reference.size(),
+                       written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        written != fixture.reference.size()) {
+        std::printf("ERROR: reference decode of the %d-frame packet failed\n", GROUP);
+        return false;
+    }
+    return true;
+}
+
+// Decode the single-frame packet with a buffer of first_buffer bytes, draining it
+bool decode_first(micro_opus::OpusPacketDecoder& decoder, const PacketFixture& fixture,
+                  size_t first_buffer) {
+    std::vector<uint8_t> out(first_buffer);
+    size_t written = 0;
+    if (decoder.decode(fixture.first.data(), fixture.first.size(), out.data(), out.size(),
+                       written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+        return false;
+    }
+    for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
+        if (guard > 100 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
+                               micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
             return false;
         }
     }
+    return true;
+}
 
-    micro_opus::OpusPacketDecoder decoder(48000, 2);
-    std::vector<uint8_t> out(FRAME_BYTES);
+// Drain the packet in flight with a buffer of buffer_bytes, appending to got
+bool drain(micro_opus::OpusPacketDecoder& decoder, size_t buffer_bytes, std::vector<uint8_t>& got) {
+    std::vector<uint8_t> out(buffer_bytes);
     size_t written = 0;
-    if (decoder.decode(first.data(), first.size(), out.data(), out.size(), written) !=
-        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
-        std::printf("ERROR: first packet decode failed\n");
-        return false;
+    for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
+        if (guard > 1000 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
+                                micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+            return false;
+        }
+        got.insert(got.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
     }
+    return true;
+}
 
-    bool ok = true;
+// A failed allocation on a packet's first call: nothing written or pending, the injection used,
+// and passing the packet again decodes it like a decoder that never failed
+bool expect_first_call_failure(const char* label, const PacketFixture& fixture, size_t first_buffer,
+                               size_t buffer_bytes) {
+    micro_opus::OpusPacketDecoder decoder(48000, 2);
+    bool ok = decode_first(decoder, fixture, first_buffer);
+
+    std::vector<uint8_t> out(buffer_bytes);
+    size_t written = 123;
     micro_opus::test_hooks::fail_decoder_allocations = 1;
-    written = 123;
-    const auto failed =
-        decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
+    const auto failed = decoder.decode(fixture.packet.data(), fixture.packet.size(), out.data(),
+                                       out.size(), written);
     const int injections_left = micro_opus::test_hooks::fail_decoder_allocations;
     micro_opus::test_hooks::fail_decoder_allocations = 0;
     ok &= failed == micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
@@ -414,20 +452,82 @@ bool test_packet_copy_failure() {
     ok &= injections_left == 0;
 
     std::vector<uint8_t> got;
-    const auto retried =
-        decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
-    ok &= retried == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+    ok &= decoder.decode(fixture.packet.data(), fixture.packet.size(), out.data(), out.size(),
+                         written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
     got.insert(got.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
-    for (int guard = 0; ok && decoder.get_pending_bytes() > 0 && guard < GROUP * 2; ++guard) {
-        ok &= decoder.decode(nullptr, 0, out.data(), out.size(), written) ==
-              micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-        got.insert(got.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
-    }
-    ok &= got == reference;
+    ok &= drain(decoder, buffer_bytes, got);
+    ok &= got == fixture.reference;
 
-    std::printf("OpusPacketDecoder packet-copy allocation failure: %s\n",
-                ok ? "nothing lost, retry matches" : "FAILED");
+    std::printf("OpusPacketDecoder %s: %s\n", label, ok ? "nothing lost, retry matches" : "FAILED");
     return ok;
+}
+
+bool test_packet_decoder_allocations() {
+    PacketFixture fixture;
+    if (!make_packet_fixture(fixture)) {
+        return false;
+    }
+    const size_t whole = FRAME_BYTES * GROUP;
+    bool pass = true;
+
+    // Packet copy: a one-frame buffer leaves five frames for later calls
+    pass &=
+        expect_first_call_failure("packet-copy allocation failure", fixture, whole, FRAME_BYTES);
+
+    // Holding buffer on the first call: with 5.5 frames, five frames go straight to the output
+    // and the sixth into hold_, which does not exist yet; the packet needs no copy
+    pass &= expect_first_call_failure("holding-buffer allocation failure", fixture, whole,
+                                      FRAME_BYTES * 11 / 2);
+
+    {
+        // Every frame starts in the first call, so the packet is not copied: with hold_ already
+        // grown by the single-frame packet, the call allocates nothing
+        micro_opus::OpusPacketDecoder decoder(48000, 2);
+        bool ok = decode_first(decoder, fixture, FRAME_BYTES / 2);
+        std::vector<uint8_t> out(FRAME_BYTES * 11 / 2);
+        size_t written = 0;
+        micro_opus::test_hooks::fail_decoder_allocations = 1;
+        ok &= decoder.decode(fixture.packet.data(), fixture.packet.size(), out.data(), out.size(),
+                             written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        std::vector<uint8_t> got(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
+        ok &= drain(decoder, out.size(), got);
+        ok &= micro_opus::test_hooks::fail_decoder_allocations == 1;
+        micro_opus::test_hooks::fail_decoder_allocations = 0;
+        ok &= got == fixture.reference;
+        std::printf("OpusPacketDecoder packet whose frames all start in the first call: %s\n",
+                    ok ? "no allocation" : "FAILED");
+        pass &= ok;
+    }
+
+    {
+        // Holding buffer on a later call: the first call takes one whole frame (copying the
+        // packet, no hold_), then a half-frame drain needs hold_. The failed drain call writes
+        // nothing and keeps the output pending; the next drain call carries on
+        micro_opus::OpusPacketDecoder decoder(48000, 2);
+        bool ok = decode_first(decoder, fixture, whole);
+        std::vector<uint8_t> out(FRAME_BYTES);
+        size_t written = 0;
+        ok &= decoder.decode(fixture.packet.data(), fixture.packet.size(), out.data(), out.size(),
+                             written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        std::vector<uint8_t> got(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
+        const size_t pending = decoder.get_pending_bytes();
+
+        std::vector<uint8_t> half(FRAME_BYTES / 2);
+        written = 123;
+        micro_opus::test_hooks::fail_decoder_allocations = 1;
+        ok &= decoder.decode(nullptr, 0, half.data(), half.size(), written) ==
+              micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+        ok &= micro_opus::test_hooks::fail_decoder_allocations == 0;
+        micro_opus::test_hooks::fail_decoder_allocations = 0;
+        ok &= written == 0;
+        ok &= pending > 0 && decoder.get_pending_bytes() == pending;
+        ok &= drain(decoder, half.size(), got);
+        ok &= got == fixture.reference;
+        std::printf("OpusPacketDecoder holding-buffer allocation failure on a later call: %s\n",
+                    ok ? "output kept pending, drain matches" : "FAILED");
+        pass &= ok;
+    }
+    return pass;
 }
 
 }  // namespace
@@ -503,7 +603,7 @@ int main() {
         micro_opus::OggOpusDecoder decoder(false, 44100);
         pass &= expect_rejected("Unsupported sample rate", decoder, stream, ch3);
     }
-    pass &= test_packet_copy_failure();
+    pass &= test_packet_decoder_allocations();
 
     if (!pass) {
         std::printf("\nFAIL\n");

@@ -297,9 +297,41 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     return this->emit(nullptr, 0, output, usable, bytes_written);
 }
 
+bool OpusPacketDecoder::call_needs_hold(size_t room) const {
+    // The units left are full units of frame_out_bytes_, except that the last conceal_loss() unit
+    // may be shorter. emit() decodes whole units into the room while they fit, then one into
+    // hold_ if room is left. room and every unit are whole output frames, so any room left holds
+    // at least one.
+    const size_t left = this->frame_count_ - this->next_frame_;
+    if (left == 0 || this->frame_out_bytes_ == 0) {
+        return false;
+    }
+    const size_t full_before_last = left - 1;
+    const size_t full_fit = room / this->frame_out_bytes_;
+    if (full_fit < full_before_last) {
+        return room % this->frame_out_bytes_ != 0;
+    }
+    const size_t last_bytes = (this->is_plc_ ? this->plc_last_samples_ * this->output_frame_bytes()
+                                             : this->frame_out_bytes_);
+    const size_t after = room - full_before_last * this->frame_out_bytes_;
+    return after != 0 && after < last_bytes;
+}
+
 OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_len, uint8_t* output,
                                          size_t usable, size_t& bytes_written) {
     const size_t bytes_per_frame = this->output_frame_bytes();
+
+    // Allocate hold_ before any output when this call will decode a unit into it, so a failed
+    // allocation writes nothing and leaves the decoder as it was. On a packet's first call that
+    // means nothing pending (pass the packet again); on a later call the output stays pending.
+    if (this->hold_pos_ == this->hold_end_ && this->call_needs_hold(usable - bytes_written) &&
+        !ensure_buffer(this->hold_, this->hold_capacity_, this->frame_out_bytes_)) {
+        bytes_written = 0;
+        if (this->next_frame_ == 0) {
+            this->reset_unit();
+        }
+        return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+    }
 
     for (;;) {
         if (this->hold_pos_ < this->hold_end_) {
@@ -337,7 +369,8 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
             bytes_written += samples_written * bytes_per_frame;
         } else {
             // Only part fits: decode into hold_, and the top of the loop copies out what fits.
-            // hold_ is sized for a full unit, so it is reused for every unit of the packet.
+            // hold_ is sized for a full unit, so it is reused for every unit of the packet. The
+            // check at the top already allocated it; this only guards that.
             if (!ensure_buffer(this->hold_, this->hold_capacity_, this->frame_out_bytes_)) {
                 bytes_written = 0;
                 this->reset_unit();
