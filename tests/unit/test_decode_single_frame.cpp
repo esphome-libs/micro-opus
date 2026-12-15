@@ -49,8 +49,8 @@ struct Config {
     int application = OPUS_APPLICATION_AUDIO;
     opus_int32 bitrate = 0;
     int frame_samples = 0;
-    double amplitude = 1.0;  // Of the input, relative to the default level
     int gain_q8 = 0;         // Decoder output gain (OPUS_SET_GAIN), Q7.8 dB
+    double amplitude = 1.0;  // Of the input, relative to the default level
 };
 
 // Code 0 packets (TOC + one frame) for a configuration, from a sine sweep
@@ -260,9 +260,9 @@ int main() {
         {"CELT (low delay, 64 kbit/s), 10 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 64000, 480},
         // Full-scale input and +6 dB of decoder gain, so the output goes past full scale
         {"Loud CELT (low delay, 96 kbit/s), 20 ms, +6 dB", OPUS_APPLICATION_RESTRICTED_LOWDELAY,
-         96000, 960, 3.6, 6 * 256},
-        {"Loud SILK (VoIP, 24 kbit/s), 60 ms, +6 dB", OPUS_APPLICATION_VOIP, 24000, 2880, 3.6,
-         6 * 256},
+         96000, 960, 6 * 256, 3.6},
+        {"Loud SILK (VoIP, 24 kbit/s), 60 ms, +6 dB", OPUS_APPLICATION_VOIP, 24000, 2880, 6 * 256,
+         3.6},
     };
     for (const Config& config : configs) {
         test_config(config);
