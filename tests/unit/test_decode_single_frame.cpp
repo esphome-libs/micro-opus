@@ -206,6 +206,11 @@ public:
         }
     }
 
+    // Skip the parts' PCM comparison in floating point, for output that may reach full scale
+    void allow_part_clipping() {
+        parts_may_clip_ = std::strstr(opus_get_version_string(), "fixed") == nullptr;
+    }
+
     // Frames decoded in more than one part so far
     size_t split_frames() const {
         return split_frames_;
@@ -368,6 +373,12 @@ std::vector<std::vector<uint8_t>> encode_mode_switch_stream() {
         {SILK, 1920, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
         {CELT, 960, 2, 64000, OPUS_AUTO},
         {SILK, 2880, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
+        // Medium band (12 kHz SILK) split frames after CELT (two CELT packets each time: the first
+        // is coded as SILK handing off to CELT)
+        {CELT, 960, 2, 64000, OPUS_AUTO},
+        {SILK, 2880, 1, 24000, OPUS_BANDWIDTH_MEDIUMBAND},
+        {CELT, 960, 2, 64000, OPUS_AUTO},
+        {SILK, 1920, 1, 24000, OPUS_BANDWIDTH_MEDIUMBAND},
     };
 
     int err = 0;
@@ -566,6 +577,58 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
     }
 }
 
+// Corrupted split SILK frames right after CELT, so the first part reads the corrupted rest ahead:
+// stereo split frames from the mode-switch stream with bits flipped or bytes cut off. Corruption
+// reaches parse paths real encodes rarely take (a side channel coming back after mid-only frames
+// within the frame, coded without LTP scaling) and ends early inside the SILK data. Decoding must
+// still match opus_decode() (floating point may soft-clip such output per part, so there only
+// return values, final range and duration are compared).
+void test_corrupt_split_frames(const std::vector<std::vector<uint8_t>>& packets) {
+    std::printf("Corrupted split SILK frames after CELT\n");
+    const std::vector<uint8_t>* celt = nullptr;
+    std::vector<const std::vector<uint8_t>*> split;
+    for (const std::vector<uint8_t>& packet : packets) {
+        const uint8_t toc = packet[0];
+        if (celt == nullptr && toc_mode(toc) == MODE_CELT && (toc & 3U) == 0) {
+            celt = &packet;
+        }
+        if (toc_mode(toc) == MODE_SILK && (toc & 3U) == 0 && (toc & 4U) != 0 &&
+            opus_decode_single_frame_parts(toc) > 1 && packet.size() > 8) {
+            split.push_back(&packet);
+        }
+    }
+    check(celt != nullptr && !split.empty(), "corrupted frames: CELT and stereo split frames");
+    if (celt == nullptr || split.empty()) {
+        return;
+    }
+    Pair pair;
+    pair.allow_part_clipping();
+    uint32_t rng = 12345;
+    auto next = [&rng]() {
+        rng = rng * 1664525U + 1013904223U;
+        return rng >> 8;
+    };
+    for (int iteration = 0; iteration < 400; ++iteration) {
+        pair.decode((*celt)[0], (*celt)[0], celt->data() + 1,
+                    static_cast<opus_int32>(celt->size() - 1), MAX_FRAME_SAMPLES,
+                    "corrupted frames, CELT before");
+        const std::vector<uint8_t>& source = *split[next() % split.size()];
+        std::vector<uint8_t> frame(source.begin(), source.end());
+        const uint8_t toc = frame[0];
+        frame.erase(frame.begin());
+        if (iteration % 3 == 0) {
+            frame.resize(2 + next() % (frame.size() - 2));
+        } else {
+            const uint32_t flips = 1 + next() % 4;
+            for (uint32_t f = 0; f < flips; ++f) {
+                frame[next() % frame.size()] ^= static_cast<uint8_t>(1U << (next() % 8));
+            }
+        }
+        pair.decode(toc, toc, frame.data(), static_cast<opus_int32>(frame.size()),
+                    MAX_FRAME_SAMPLES, "corrupted frames");
+    }
+}
+
 // opus_decode_single_frame_part() refuses calls out of order, leaving the decoder as it was
 void test_part_errors() {
     std::printf("Part API errors\n");
@@ -649,6 +712,7 @@ int main() {
     test_mode_switches(switches, 1);
     test_packet_decoder_parts(switches, 2);
     test_packet_decoder_parts(switches, 1);
+    test_corrupt_split_frames(switches);
     test_part_errors();
     test_limits();
 
