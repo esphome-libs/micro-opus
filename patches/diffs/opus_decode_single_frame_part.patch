@@ -68,10 +68,13 @@
  };
 
  #if defined(ENABLE_HARDENING) || defined(ENABLE_ASSERTIONS)
-@@ -1027,9 +1043,414 @@
-    }
-    RESTORE_STACK;
-    return ret;
+@@ -1024,11 +1040,385 @@
+ # else
+       celt_float2int16(out, pcm, ret*st->channels, st->arch);
+ # endif
++   }
++   RESTORE_STACK;
++   return ret;
 +}
 +#endif
 +
@@ -86,8 +89,9 @@
 +   run in the same order on each of SILK and CELT, which don't share state. The one ordering
 +   problem is the start of the frame: whether the redundant CELT frame or a transition fade
 +   replaces its first 5 ms is coded after all the SILK data. When those steps can apply (the
-+   previous frame was not plain SILK), the first part reads that data with a dry run of the SILK
-+   frames on a copy of the SILK state, then runs the start steps on its own 20 ms. Otherwise every
++   previous frame was not plain SILK), the first part decodes its SILK frame, reads the SILK
++   frames still to come without decoding them (silk_Skip_Frames()) on a copy of the range
++   decoder, reads the redundancy after them, then runs the start steps on its 20 ms. Otherwise every
 +   CELT step runs with the last part, as in opus_decode_frame(). */
 +
 +#if !defined(ENABLE_DEEP_PLC) && !defined(ENABLE_OSCE)
@@ -136,42 +140,17 @@
 +   }
 +}
 +
-+/* Dry run of the frame's SILK data on a copy of the SILK state, to learn its redundancy before
-+   the first part's output is final. scratch holds 20 ms; its contents are overwritten. A
-+   function of its own so the copy leaves the pseudostack before the real decode. */
-+static int silk_part_dry_run(OpusDecoder *st, opus_res *scratch)
++/* Learn the frame's redundancy before the first part's output is final: once the first SILK
++   frame is decoded, read the SILK frames still to come from a copy of the range decoder without
++   decoding them (silk_Skip_Frames(), silk_skip_frames.patch), then the redundancy bits */
++static void silk_part_read_ahead(OpusDecoder *st, void *silk_dec)
 +{
-+   ec_dec dec;
-+   silk_DecControlStruct control;
-+   opus_int32 silk_frame_size;
-+   int silk_size;
-+   int i;
-+   VARDECL(char, silk_copy);
-+   ALLOC_STACK;
-+
-+   if (silk_Get_Decoder_Size(&silk_size))
-+   {
-+      RESTORE_STACK;
-+      return OPUS_INTERNAL_ERROR;
-+   }
-+   ALLOC(silk_copy, silk_size, char);
-+   OPUS_COPY(silk_copy, (char*)st+st->silk_dec_offset, silk_size);
-+   dec = st->part_dec;
-+   control = st->DecControl;
-+   for (i=0;i<st->part_count;i++)
-+   {
-+      if (silk_Decode(silk_copy, &control, 0, i==0, &dec, scratch, &silk_frame_size, st->arch))
-+      {
-+         RESTORE_STACK;
-+         return OPUS_INTERNAL_ERROR;
-+      }
-+   }
++   ec_dec dec = st->part_dec;
++   silk_Skip_Frames(silk_dec, &dec);
 +   st->part_len_left = st->part_len;
 +   silk_part_read_redundancy(&dec, &st->part_len_left, &st->part_redundancy,
 +         &st->part_celt_to_silk, &st->part_redundancy_bytes);
-+   RESTORE_STACK;
-+   return OPUS_OK;
- }
++}
 +
 +/* Apply the decoder gain to n samples per channel, as opus_decode_frame() does */
 +static void silk_part_gain(OpusDecoder *st, opus_res *pcm, int n)
@@ -188,12 +167,12 @@
 +         x = MULT32_32_Q16(pcm[i],gain);
 +#else
 +         x = MULT16_32_P16(pcm[i],gain);
- #endif
++#endif
 +         pcm[i] = SATURATE(x, 32767);
 +      }
 +   }
 +}
-
++
 +/* CELT setup that opus_decode_frame() runs after its SILK loop, before any CELT decode */
 +static int silk_part_celt_bands(OpusDecoder *st, CELTDecoder *celt_dec)
 +{
@@ -251,15 +230,6 @@
 +      st->part_redundant_rng = 0;
 +      /* The start steps can change the first 5 ms only after a frame that wasn't plain SILK */
 +      st->part_start_now = st->prev_mode != MODE_SILK_ONLY || st->prev_redundancy;
-+      if (st->part_start_now)
-+      {
-+         int ret = silk_part_dry_run(st, pcm);
-+         if (ret < 0)
-+         {
-+            RESTORE_STACK;
-+            return ret;
-+         }
-+      }
 +   }
 +
 +   /* The frame may have moved between calls; the range decoder keeps offsets into it */
@@ -271,6 +241,8 @@
 +      return OPUS_INTERNAL_ERROR;
 +   }
 +   celt_assert(silk_frame_size == F20);
++   if (first && st->part_start_now)
++      silk_part_read_ahead(st, silk_dec);
 +
 +   MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_GET_MODE(&celt_mode)));
 +   window = celt_mode->window;
@@ -318,7 +290,7 @@
 +         smooth_fade(pcm_transition+st->channels*F2_5, pcm+st->channels*F2_5,
 +                     pcm+st->channels*F2_5, F2_5, st->channels, window, st->Fs);
 +      }
-+   }
+    }
 +
 +   if (last)
 +   {
@@ -369,7 +341,7 @@
 +      silk_part_gain(st, pcm, F20);
 +   }
 +
-+   RESTORE_STACK;
+    RESTORE_STACK;
 +   return F20;
 +}
 +
@@ -429,8 +401,8 @@
 +#else
 +   (void)soft_clip;
 +#endif
-+   return ret;
-+}
+    return ret;
+ }
 +
 +#endif /* OPUS_SINGLE_FRAME_PARTS */
 +
@@ -473,13 +445,12 @@
 +      return ret;
 +# endif
 +   }
-+#endif
+ #endif
 +   /* A frame that isn't split: decode it whole */
 +   if (!first_part)
 +      return OPUS_BAD_ARG;
 +   return opus_decode_single_frame(st, toc, frame, len, pcm, frame_size);
 +}
-+
+
  #if defined(FIXED_POINT) && defined(ENABLE_RES24)
  int opus_decode24(OpusDecoder *st, const unsigned char *data,
-       opus_int32 len, opus_int32 *pcm, int frame_size, int decode_fec)
