@@ -124,19 +124,12 @@ enum OggOpusResult : int8_t {
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
  *       stream still can when a packet needs a buffer larger than any so far,
- *       with an output buffer smaller than the packet: a copy of a packet whose
- *       frames don't all start in the buffer, or a holding buffer for a frame
- *       the space left can't take. If that happens on the call that reads the
- *       packet, before any of it is output, the packet is discarded. Once some
- *       of it is output, a failure leaves the rest pending and the next call
- *       retries; samples the failing call already wrote are returned as
- *       OGG_OPUS_OK, with the failure, if it persists, reported on the next
- *       call. Audio that is never output (end trimming, or the rest of a packet
- *       rejected for its granule position) is still decoded to keep the decoder
- *       history, and a failure to do so is retried the same way, the call that
- *       finishes it going on to read input. After the stream's last packet there
- *       is no later packet to need that history, so the rest is discarded
- *       instead and the stream ends.
+ *       with an output buffer smaller than the packet: a copy of a multi-frame
+ *       packet whose frames don't all start in the buffer, or a holding buffer
+ *       for a frame the space left can't take. That packet, or what is left of
+ *       it, is discarded, and part of it may already have been decoded, so the
+ *       decoder history no longer matches the stream: treat the stream as
+ *       failed, and stop or reset() before decoding more.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -454,12 +447,6 @@ private:
     OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
                              size_t& samples_decoded);
 
-    // After a failed pull from the packet decoder in emit_audio(): keep the packet in flight if
-    // the packet decoder still holds it (a retryable allocation failure), returning the samples
-    // already written this call, if any, as a success; otherwise return failure.
-    OggOpusResult settle_failed_pull(OggOpusResult failure, size_t samples_written,
-                                     size_t& samples_decoded);
-
     // Set up the decoder backend for the parsed OpusHead. decode() calls it once the headers are
     // done and before it reads any audio, so a failure consumes no input and is retried.
     OggOpusResult create_opus_decoder(uint8_t output_channels);
@@ -567,9 +554,6 @@ private:
 
     // A packet has output left to write; no input is read until it clears
     bool packet_in_flight_{false};
-
-    // The packet last read is the last of the stream (the last on the EOS page)
-    bool packet_ends_stream_{false};
 
     // The backend for the current stream is set up (decode() does it once the headers are parsed,
     // retrying until it succeeds). Separate from the backend pointers, which survive reset().

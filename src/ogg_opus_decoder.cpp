@@ -47,7 +47,6 @@ namespace micro_opus {
 #ifdef MICRO_OPUS_TEST_HOOKS
 namespace test_hooks {
 int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
-int skip_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
 }  // namespace test_hooks
 #endif
 
@@ -489,23 +488,12 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
         return map_packet_decoder_result(packet_result);
     }
-    packet_ends_stream_ = is_eos && is_last_on_page;
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
     if (window_result != OGG_OPUS_OK) {
-        // Drop the rest of the rejected packet so the next one starts clean. A failed decode
-        // clears it too, but a failed allocation leaves it pending: keep it in flight with nothing
-        // visible, so the next call finishes dropping it before reading more input. If no packet
-        // follows (the last on the EOS page), reset the packet decoder instead, as emit_audio()
-        // does for such a packet.
-        window_pos_ = 0;
-        window_lo_ = 0;
-        window_hi_ = 0;
+        // Drop the rest of the rejected packet so the next one starts clean (a failed decode
+        // clears it too, so the result doesn't matter)
         static_cast<void>(discard_pending(*packet_decoder_));
-        if (packet_ends_stream_ && packet_decoder_->get_pending_bytes() > 0) {
-            packet_decoder_->reset();
-        }
-        packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
         return window_result;
     }
     window_pos_ = 0;
@@ -629,60 +617,34 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
             written += (keep_hi - keep_lo) * frame_bytes;
         }
 
-        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0 ||
-            window_pos_ >= window_hi_) {
-            break;  // The buffer is full, the packet is spent, or the rest is out of the window
+        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0) {
+            break;  // The buffer is full or the packet is spent
         }
         pulled_bytes = 0;
         OpusPacketResult packet_result =
             packet_decoder_->decode(nullptr, 0, output + written, usable - written, pulled_bytes);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            return settle_failed_pull(map_packet_decoder_result(packet_result),
-                                      written / frame_bytes, samples_decoded);
+            packet_in_flight_ = false;
+            return map_packet_decoder_result(packet_result);
         }
         if (pulled_bytes == 0) {
             break;  // No progress is possible; avoid spinning
         }
     }
 
-    // Once the window ends, drop the rest (a trimmed tail, or a rejected packet's rest) now so
+    // If the buffer filled exactly where end trimming starts, drop the trimmed tail now so
     // packet_in_flight_ agrees with get_pending_samples().
     if (window_pos_ >= window_hi_) {
         OpusPacketResult packet_result = discard_pending(*packet_decoder_);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            // If allocating failed and no packet follows this one (the last on the EOS page: a
-            // trimmed tail, or a rejected or fully trimmed last packet), reset the packet decoder
-            // instead, as its history has no later packet to serve, and keep what was written.
-            // Any other packet keeps its rest in flight to retry, and a decode error is reported.
-            if (packet_ends_stream_ &&
-                packet_result == OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED) {
-                packet_decoder_->reset();
-                packet_in_flight_ = false;
-                samples_decoded = written / frame_bytes;
-                return OGG_OPUS_OK;
-            }
-            return settle_failed_pull(map_packet_decoder_result(packet_result),
-                                      written / frame_bytes, samples_decoded);
+            packet_in_flight_ = false;
+            return map_packet_decoder_result(packet_result);
         }
     }
 
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
     samples_decoded = written / frame_bytes;
     return OGG_OPUS_OK;
-}
-
-OggOpusResult OggOpusDecoder::settle_failed_pull(OggOpusResult failure, size_t samples_written,
-                                                 size_t& samples_decoded) {
-    // A failed decode drops the packet in the packet decoder. A failed allocation leaves it
-    // pending, with nothing written by that call: the packet stays in flight with its window,
-    // and the next call retries the pull before reading more input. The samples already written
-    // by this call are kept and returned; the failure, if it persists, surfaces on the next call.
-    packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
-    if (packet_in_flight_ && samples_written > 0) {
-        samples_decoded = samples_written;
-        return OGG_OPUS_OK;
-    }
-    return failure;
 }
 
 size_t OggOpusDecoder::get_pending_samples() const {
@@ -755,7 +717,6 @@ void OggOpusDecoder::reset() {
     first_audio_page_samples_ = -1;  // -1 = not yet on first audio page
     eos_seen_ = false;
     packet_in_flight_ = false;
-    packet_ends_stream_ = false;
     window_lo_ = 0;
     window_hi_ = 0;
     window_pos_ = 0;
@@ -852,14 +813,7 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
 
     // Pending output goes out before any more input is read
     if (packet_in_flight_) {
-        OggOpusResult result = emit_audio(0, output, output_size, samples_decoded);
-        if (result != OGG_OPUS_OK || packet_in_flight_ || samples_decoded > 0 ||
-            (input_len == 0 && !eos_seen_)) {
-            return result;
-        }
-        // The packet ended with nothing to output: the rest of a rejected packet or a trimmed
-        // tail that a failed allocation left to drop. Go on to the input in this call, so the call
-        // still makes progress, or, after the EOS page, to the end-of-stream check.
+        return emit_audio(0, output, output_size, samples_decoded);
     }
 
     // RFC 7845 Section 3: Enforce end of stream validation

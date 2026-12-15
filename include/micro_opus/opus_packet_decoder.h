@@ -47,16 +47,16 @@ namespace micro_opus {
 
 /// @brief Result codes for OpusPacketDecoder operations
 ///
-/// Non-negative values (>= 0) indicate success, negative values indicate errors. Two errors are
-/// recoverable:
-/// - OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL: retry with a buffer of at least
-///   PcmFormat::min_output_bytes().
-/// - OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED: the call wrote nothing. If get_pending_bytes()
-///   is 0 (a packet's first decode() or conceal_loss() call), pass the same packet or span again;
-///   otherwise output from a later call is still pending, so call again to drain it before
-///   passing the next packet.
+/// Non-negative values (>= 0) indicate success, negative values indicate errors. One error,
+/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL, is recoverable: retry with a buffer of at
+/// least PcmFormat::min_output_bytes(). Any other error leaves the decoder usable for the next
+/// packet but discards the current one.
 ///
-/// Any other error leaves the decoder usable for the next packet but discards the current one.
+/// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
+/// audio) can be retried with the same packet. For the buffers of a packet decoded across calls
+/// (the packet copy or the holding buffer; see get_pending_bytes()), part of the packet may
+/// already have been decoded, so the decoder history no longer matches the stream: treat the
+/// stream as failed, and stop or reset() before decoding more.
 ///
 /// This is a pre-framed decoder: the output format is supplied at construction (so there is no
 /// "format ready" event), each call is handed exactly one complete packet (so input is never
@@ -76,7 +76,7 @@ enum OpusPacketResult : int8_t {
         -1,  // Output buffer can't hold one frame (num_channels() * 2 bytes)
     OPUS_PACKET_DECODER_ERROR_INPUT_INVALID = -2,  // Null/empty packet or invalid arguments
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
-        -3,  // An allocation failed (decoder state, packet copy or holding buffer); retryable
+        -3,  // An allocation failed: decoder state (first use), packet copy or holding buffer
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
 };
 
@@ -384,10 +384,8 @@ public:
     ///       each at 48 kHz stereo) still needs it for a 40 or 60 ms SILK frame; only a buffer that
     ///       holds a whole packet never does. A multi-frame packet whose frames don't all start in
     ///       the buffer is also copied, for the later calls. Either allocation can fail with
-    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, before the call writes anything, and the
-    ///       call can be retried with no audio lost. On a packet's first decode() (or
-    ///       conceal_loss()) call nothing is left pending: pass the same packet (or span) again.
-    ///       On a later call the output stays pending: call again.
+    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and fails the
+    ///       stream (see OpusPacketResult).
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;
@@ -410,9 +408,6 @@ private:
     /// @brief Decode one Opus frame of the packet in flight into dest
     OpusPacketResult decode_one_frame(const uint8_t* packet, size_t packet_len, uint8_t* dest,
                                       size_t dest_samples, size_t& samples_written);
-
-    /// @brief Whether emit() will decode a unit into hold_ with room output bytes and hold_ empty
-    bool call_needs_hold(size_t room) const;
 
     /// @brief Grow a buffer to at least needed bytes (contents are not kept)
     static bool ensure_buffer(uint8_t*& buffer, size_t& capacity, size_t needed);

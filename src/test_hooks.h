@@ -28,10 +28,6 @@ namespace test_hooks {
 // and after decoder_buffer_ensure() has freed the old buffer, as a real one would be.
 extern int fail_decoder_allocations;
 
-// While positive, decoder_buffer_alloc() lets that many allocations through (decrementing it)
-// before fail_decoder_allocations applies, to fail a later allocation of a call
-extern int skip_decoder_allocations;
-
 }  // namespace test_hooks
 }  // namespace micro_opus
 
