@@ -47,6 +47,7 @@ namespace micro_opus {
 #ifdef MICRO_OPUS_TEST_HOOKS
 namespace test_hooks {
 int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
+int skip_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
 }  // namespace test_hooks
 #endif
 
@@ -491,9 +492,14 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
     if (window_result != OGG_OPUS_OK) {
-        // Drop the rest of the rejected packet so the next one starts clean (a failed decode
-        // clears it too, so the result doesn't matter)
+        // Drop the rest of the rejected packet so the next one starts clean. A failed decode
+        // clears it too, but a failed allocation leaves it pending: keep it in flight with nothing
+        // visible, so the next call finishes dropping it before reading more input.
+        window_pos_ = 0;
+        window_lo_ = 0;
+        window_hi_ = 0;
         static_cast<void>(discard_pending(*packet_decoder_));
+        packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
         return window_result;
     }
     window_pos_ = 0;
@@ -624,8 +630,8 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
         OpusPacketResult packet_result =
             packet_decoder_->decode(nullptr, 0, output + written, usable - written, pulled_bytes);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            packet_in_flight_ = false;
-            return map_packet_decoder_result(packet_result);
+            return settle_failed_pull(map_packet_decoder_result(packet_result),
+                                      written / frame_bytes, samples_decoded);
         }
         if (pulled_bytes == 0) {
             break;  // No progress is possible; avoid spinning
@@ -637,14 +643,28 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
     if (window_pos_ >= window_hi_) {
         OpusPacketResult packet_result = discard_pending(*packet_decoder_);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            packet_in_flight_ = false;
-            return map_packet_decoder_result(packet_result);
+            return settle_failed_pull(map_packet_decoder_result(packet_result),
+                                      written / frame_bytes, samples_decoded);
         }
     }
 
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
     samples_decoded = written / frame_bytes;
     return OGG_OPUS_OK;
+}
+
+OggOpusResult OggOpusDecoder::settle_failed_pull(OggOpusResult failure, size_t samples_written,
+                                                 size_t& samples_decoded) {
+    // A failed decode drops the packet in the packet decoder. A failed allocation leaves it
+    // pending, with nothing written by that call: the packet stays in flight with its window,
+    // and the next call retries the pull before reading more input. The samples already written
+    // by this call are kept and returned; the failure, if it persists, surfaces on the next call.
+    packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
+    if (packet_in_flight_ && samples_written > 0) {
+        samples_decoded = samples_written;
+        return OGG_OPUS_OK;
+    }
+    return failure;
 }
 
 size_t OggOpusDecoder::get_pending_samples() const {

@@ -462,6 +462,87 @@ bool expect_first_call_failure(const char* label, const PacketFixture& fixture, 
     return ok;
 }
 
+// Decode an Ogg stream with an output buffer of buffer_bytes, passing everything not yet consumed
+// on each call and draining after the input ends. An allocation failure is retried. Returns false
+// on any other error.
+bool decode_ogg(micro_opus::OggOpusDecoder& decoder, const std::vector<uint8_t>& stream,
+                size_t buffer_bytes, std::vector<int16_t>& pcm, int& allocation_failures) {
+    std::vector<uint8_t> out(buffer_bytes);
+    size_t pos = 0;
+    for (int guard = 0; guard < 100000; ++guard) {
+        if (pos >= stream.size() && decoder.get_pending_samples() == 0) {
+            return true;
+        }
+        const size_t len = stream.size() - pos;
+        size_t consumed = 0;
+        size_t samples = 0;
+        const micro_opus::OggOpusResult result =
+            decoder.decode(len > 0 ? stream.data() + pos : nullptr, len, out.data(), out.size(),
+                           consumed, samples);
+        pos += consumed;
+        if (result == micro_opus::OGG_OPUS_ALLOCATION_FAILED) {
+            ++allocation_failures;
+            continue;
+        }
+        if (result != micro_opus::OGG_OPUS_OK) {
+            std::printf("  ERROR: decode() returned %d at byte %zu\n", result, pos);
+            return false;
+        }
+        const auto* first = reinterpret_cast<const int16_t*>(out.data());
+        pcm.insert(pcm.end(), first, first + samples * 2);
+    }
+    return false;
+}
+
+// OggOpusDecoder over the packet decoder: a holding-buffer allocation that fails on a later pull
+// of a packet (pre-skip leaves a part-frame of room in a one-frame buffer) keeps the packet in
+// flight, and the next call carries on, so the decoded audio matches a decoder that never failed.
+// Without that, the next Ogg packet would be read while the packet decoder still held the old one.
+bool test_ogg_hold_failure(const PacketFixture& fixture) {
+    constexpr int PACKETS = 3;
+    std::vector<uint8_t> stream;
+    auto append = [&stream](const std::vector<uint8_t>& page) {
+        stream.insert(stream.end(), page.begin(), page.end());
+    };
+    append(make_ogg_page(OGG_FLAG_BOS, 0, SERIAL_NUMBER, 0, make_opus_head_family0(2, PRE_SKIP)));
+    append(make_ogg_page(0x00, 0, SERIAL_NUMBER, 1, make_opus_tags()));
+    for (int p = 0; p < PACKETS; ++p) {
+        const bool last = (p == PACKETS - 1);
+        append(make_ogg_page(last ? OGG_FLAG_EOS : 0x00,
+                             static_cast<uint64_t>(p + 1) * FRAME_SIZE * GROUP, SERIAL_NUMBER,
+                             static_cast<uint32_t>(p + 2), fixture.packet));
+    }
+
+    std::vector<int16_t> reference;
+    int reference_failures = 0;
+    {
+        micro_opus::OggOpusDecoder decoder;
+        if (!decode_ogg(decoder, stream, FRAME_BYTES * GROUP, reference, reference_failures) ||
+            reference_failures != 0 || reference.empty()) {
+            std::printf("ERROR: Ogg reference decode failed\n");
+            return false;
+        }
+    }
+
+    // The first audio packet allocates the libopus state, then the packet copy (a one-frame
+    // buffer leaves five frames for later), then the holding buffer: pre-skip keeps only part of
+    // the first frame, so the next pull has less than a frame of room. Fail that third one.
+    micro_opus::OggOpusDecoder decoder;
+    std::vector<int16_t> pcm;
+    int failures = 0;
+    micro_opus::test_hooks::skip_decoder_allocations = 2;
+    micro_opus::test_hooks::fail_decoder_allocations = 1;
+    bool ok = decode_ogg(decoder, stream, FRAME_BYTES, pcm, failures);
+    ok &= micro_opus::test_hooks::fail_decoder_allocations == 0;
+    ok &= micro_opus::test_hooks::skip_decoder_allocations == 0;
+    micro_opus::test_hooks::fail_decoder_allocations = 0;
+    micro_opus::test_hooks::skip_decoder_allocations = 0;
+    ok &= pcm == reference;
+    std::printf("OggOpusDecoder holding-buffer allocation failure on a later pull: %s\n",
+                ok ? "packet kept in flight, audio matches" : "FAILED");
+    return ok;
+}
+
 bool test_packet_decoder_allocations() {
     PacketFixture fixture;
     if (!make_packet_fixture(fixture)) {
@@ -527,6 +608,7 @@ bool test_packet_decoder_allocations() {
                     ok ? "output kept pending, drain matches" : "FAILED");
         pass &= ok;
     }
+    pass &= test_ogg_hold_failure(fixture);
     return pass;
 }
 

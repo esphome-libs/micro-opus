@@ -40,7 +40,9 @@ namespace micro_opus {
 /// @brief Allocate decoder memory with the OPUS_STATE memory preference
 inline void* decoder_buffer_alloc(size_t size) {
 #ifdef MICRO_OPUS_TEST_HOOKS
-    if (test_hooks::fail_decoder_allocations > 0) {
+    if (test_hooks::fail_decoder_allocations > 0 && test_hooks::skip_decoder_allocations > 0) {
+        --test_hooks::skip_decoder_allocations;
+    } else if (test_hooks::fail_decoder_allocations > 0) {
         --test_hooks::fail_decoder_allocations;
         return nullptr;
     }

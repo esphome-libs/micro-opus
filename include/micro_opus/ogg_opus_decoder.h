@@ -123,9 +123,14 @@ enum OggOpusResult : int8_t {
  *
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
- *       stream still can when a packet needs a buffer larger than any so far: a
- *       packet holding more than one Opus frame, or one that doesn't fit the
- *       output buffer. That packet, or what is left of it, is discarded too.
+ *       stream still can when a packet needs a buffer larger than any so far,
+ *       with an output buffer smaller than the packet: a copy of a packet whose
+ *       frames don't all start in the buffer, or a holding buffer for a frame
+ *       the space left can't take. If that happens on the call that reads the
+ *       packet, before any of it is output, the packet is discarded. On a later
+ *       call it stays pending and the next call retries; samples that call
+ *       already wrote are returned as OGG_OPUS_OK, with the failure, if it
+ *       persists, reported on the next call.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -442,6 +447,12 @@ private:
     // first decode already wrote to the start of output (0 when resuming).
     OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
                              size_t& samples_decoded);
+
+    // After a failed pull from the packet decoder in emit_audio(): keep the packet in flight if
+    // the packet decoder still holds it (a retryable allocation failure), returning the samples
+    // already written this call, if any, as a success; otherwise return failure.
+    OggOpusResult settle_failed_pull(OggOpusResult failure, size_t samples_written,
+                                     size_t& samples_decoded);
 
     // Set up the decoder backend for the parsed OpusHead. decode() calls it once the headers are
     // done and before it reads any audio, so a failure consumes no input and is retried.
