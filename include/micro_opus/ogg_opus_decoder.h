@@ -235,7 +235,8 @@ public:
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
      *
-     * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0)
+     * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0).
+     *              Must not overlap output: most packets are decoded straight from it.
      * @param input_len Number of bytes available in input
      * @param output Pointer to output buffer for PCM samples (must not be nullptr).
      *               The buffer should be aligned for int16_t access. Currently outputs

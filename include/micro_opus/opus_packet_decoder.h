@@ -287,7 +287,8 @@ public:
     /// and writes more of that packet, so pass the next packet only once it reaches 0.
     ///
     /// @param input Pointer to the Opus packet (must not be nullptr; ignored while output is
-    ///              pending, when it may be nullptr with input_len 0)
+    ///              pending, when it may be nullptr with input_len 0). Must not overlap output:
+    ///              libopus reads the packet while it writes PCM.
     /// @param input_len Number of bytes in the packet (must not be 0, except as above)
     /// @param output Pointer to the output buffer (must not be nullptr). Must be aligned for
     /// int16_t
@@ -390,8 +391,8 @@ private:
     OpusPacketResult ensure_decoder();
 
     /// @brief Write the packet in flight frame by frame until the buffer or the packet ends
-    /// @param packet The caller's packet (first call), packet_copy_ (later calls), or nullptr
-    /// (PLC)
+    /// @param packet The caller's packet (no frames left for later calls), packet_copy_ (frames
+    /// left), or nullptr (PLC)
     OpusPacketResult emit(const uint8_t* packet, size_t packet_len, uint8_t* output, size_t usable,
                           size_t& bytes_written);
 

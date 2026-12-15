@@ -223,8 +223,10 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     // This call decodes every frame that starts in the buffer: the whole frames that fit, then
     // one into hold_ if space is left. Frames past those are decoded on later calls, which get no
     // input, so they need a copy of the packet. Make it before any output, so a failed allocation
-    // loses nothing. Frames decoded now are read straight from the input.
+    // loses nothing. Without a copy, the frames are read straight from the input; with one, every
+    // call reads the copy.
     this->packet_len_ = input_len;
+    const uint8_t* packet = input;
     // Ceiling division that can't wrap: with a whole-packet fast path off (pseudostack_limits.h),
     // usable can be as large as the caller's buffer
     const size_t frames_this_call =
@@ -236,9 +238,10 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
             return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
         }
         std::memcpy(this->packet_copy_, input, input_len);
+        packet = this->packet_copy_;
     }
 
-    return this->emit(input, this->packet_len_, output, usable, bytes_written);
+    return this->emit(packet, this->packet_len_, output, usable, bytes_written);
 }
 
 OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_size_bytes,
