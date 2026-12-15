@@ -645,11 +645,12 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
     if (window_pos_ >= window_hi_) {
         OpusPacketResult packet_result = discard_pending(*packet_decoder_);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            // If no packet follows this one (the last on the EOS page: a trimmed tail, or a
-            // rejected or fully trimmed last packet), reset the packet decoder instead, as its
-            // history has no later packet to serve, and keep what was written. Any other packet
-            // keeps its rest in flight to retry.
-            if (packet_ends_stream_) {
+            // If allocating failed and no packet follows this one (the last on the EOS page: a
+            // trimmed tail, or a rejected or fully trimmed last packet), reset the packet decoder
+            // instead, as its history has no later packet to serve, and keep what was written.
+            // Any other packet keeps its rest in flight to retry, and a decode error is reported.
+            if (packet_ends_stream_ &&
+                packet_result == OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED) {
                 packet_decoder_->reset();
                 packet_in_flight_ = false;
                 samples_decoded = written / frame_bytes;
