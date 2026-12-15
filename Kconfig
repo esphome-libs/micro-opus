@@ -35,8 +35,9 @@ menu "Opus Audio Codec"
             help
                 Temporary allocations go on the calling task's stack, so each
                 task using Opus needs as much extra stack as the pseudostack
-                would hold (see "Pseudostack Sizing" in the README).
-                Thread-safe.
+                would hold (see "Pseudostack Sizing" in the README). In
+                floating point the decoders then decode one Opus frame at a
+                time, as below 69632 with a pseudostack. Thread-safe.
 
     endchoice
 

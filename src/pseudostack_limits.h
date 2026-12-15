@@ -66,9 +66,16 @@ constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK =
 #else
 
 // alloca / VAR_ARRAYS: working memory comes from the calling task's stack, which micro-opus can't
-// see, so there is nothing to check
+// see, so there is nothing to check. Multistream streams are decoded. The decode path is the
+// cheaper one, though: floating point decodes one Opus frame at a time, so the README's decode rows
+// size the task stack whatever the output buffer (a whole 120 ms packet would put its ~46 KB float
+// copy there).
 constexpr bool MULTISTREAM_DECODE_FITS_PSEUDOSTACK = true;
+#ifdef FIXED_POINT
 constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK = true;
+#else
+constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK = false;
+#endif
 
 #endif
 

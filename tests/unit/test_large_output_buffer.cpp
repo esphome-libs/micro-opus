@@ -20,6 +20,8 @@
 // - test_large_output_buffer_float_small: a 32768-byte floating-point pseudostack with libopus'
 //   PUSH bound check on (ENABLE_HARDENING), so an overrun aborts instead of passing. The fast path
 //   would need 69632 here; the decoder must take one Opus frame at a time instead.
+// - test_large_output_buffer_float_mono: the same at 24576 bytes, the README's "Decode to mono
+//   output" size, with MONO_OUTPUT_ONLY: only the cases that decode to mono output.
 //
 // CELT 120 ms packets come from the celt_stereo_120ms fixture. SILK and hybrid ones are joined from
 // the shorter fixtures with the repacketizer, which only moves bytes: the small build can't encode.
@@ -56,6 +58,11 @@ using micro_opus::OpusPacketDecoder;
 using micro_opus::OpusPacketResult;
 
 constexpr bool FAST_PATH = micro_opus::WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK;
+#ifdef MONO_OUTPUT_ONLY
+constexpr bool STEREO_OUTPUT = false;
+#else
+constexpr bool STEREO_OUTPUT = true;
+#endif
 #ifdef REQUIRE_FRAME_AT_A_TIME
 static_assert(!FAST_PATH, "the small-pseudostack build must be too small for whole-packet decode");
 #endif
@@ -333,24 +340,29 @@ void test_ogg(const char* name, uint8_t channels) {
 }  // namespace
 
 int main() {
-    std::printf("Large output buffer (%s)\n\n",
-                FAST_PATH ? "whole-packet fast path" : "one Opus frame at a time");
+    std::printf("Large output buffer (%s%s)\n\n",
+                FAST_PATH ? "whole-packet fast path" : "one Opus frame at a time",
+                STEREO_OUTPUT ? "" : ", mono output only");
 
     const std::vector<Bytes> celt = audio_packets("celt_stereo_120ms.opus");
     const std::vector<Bytes> silk = join_to_120ms(audio_packets("silk_mono_60ms.opus"), false);
     const std::vector<Bytes> hybrid = join_to_120ms(audio_packets("hybrid_mono_20ms.opus"), true);
 
-    test_raw_packets("CELT stereo", celt, 2);
+    // Mono output, from mono and stereo streams
     test_raw_packets("SILK mono", silk, 1);
     test_raw_packets("hybrid mono", hybrid, 1);
-    // The same mono streams to stereo output: libopus' scratch scales with the output channels
-    test_raw_packets("SILK mono to stereo", silk, 2);
-    test_raw_packets("hybrid mono to stereo", hybrid, 2);
-
-    test_ogg("celt_stereo_120ms.opus", 2);
-    test_ogg("celt_stereo_60ms.opus", 2);
+    test_raw_packets("CELT stereo to mono", celt, 1);
     test_ogg("silk_mono_60ms.opus", 1);
     test_ogg("hybrid_mono_20ms.opus", 1);
+
+    // Stereo output: libopus' scratch scales with the output channels
+    if (STEREO_OUTPUT) {
+        test_raw_packets("CELT stereo", celt, 2);
+        test_raw_packets("SILK mono to stereo", silk, 2);
+        test_raw_packets("hybrid mono to stereo", hybrid, 2);
+        test_ogg("celt_stereo_120ms.opus", 2);
+        test_ogg("celt_stereo_60ms.opus", 2);
+    }
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);

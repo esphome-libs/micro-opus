@@ -370,7 +370,8 @@ public:
     /// Nonzero only when the output buffer was smaller than the packet; see decode().
     ///
     /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
-    ///       every packet in floating-point builds with a pseudostack below 69632 bytes. Then the
+    ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
+    ///       alloca mode. Then the
     ///       decoder keeps a copy of a packet that has several frames, and decodes a frame that
     ///       doesn't fit the space left (any frame, with a buffer smaller than one Opus frame:
     ///       3840 bytes for 20 ms at 48 kHz stereo) into a holding buffer of one Opus frame. Either
