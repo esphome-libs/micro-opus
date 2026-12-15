@@ -238,8 +238,9 @@ bool same_pcm(const std::vector<int16_t>& a, const std::vector<int16_t>& b, cons
 }
 
 // From one stereo frame (4 bytes) up, including non-whole-frame sizes and sizes around one 20 ms
-// Opus frame (3840 bytes)
-const size_t BUFFER_SIZES[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 11524};
+// Opus frame (3840 bytes). 9600 (2.5 frames) starts every frame of a 3-frame packet in the first
+// call, so the last frame goes to the holding buffer and the packet is never copied.
+const size_t BUFFER_SIZES[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 9600, 11524};
 
 void test_stream(const char* name, int group, uint64_t end_trim) {
     std::printf("%s\n", name);

@@ -52,6 +52,12 @@ namespace micro_opus {
 /// least PcmFormat::min_output_bytes(). Any other error leaves the decoder usable for the next
 /// packet but discards the current one.
 ///
+/// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
+/// audio) can be retried with the same packet. For the buffers of a packet decoded across calls
+/// (the packet copy or the holding buffer; see get_pending_bytes()), part of the packet may
+/// already have been decoded, so the decoder history no longer matches the stream: treat the
+/// stream as failed, and stop or reset() before decoding more.
+///
 /// This is a pre-framed decoder: the output format is supplied at construction (so there is no
 /// "format ready" event), each call is handed exactly one complete packet (so input is never
 /// "incomplete"), and there is no container to signal end-of-stream. It therefore returns only
@@ -70,7 +76,7 @@ enum OpusPacketResult : int8_t {
         -1,  // Output buffer can't hold one frame (num_channels() * 2 bytes)
     OPUS_PACKET_DECODER_ERROR_INPUT_INVALID = -2,  // Null/empty packet or invalid arguments
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
-        -3,                                       // Decoder state allocation failed (first use)
+        -3,  // An allocation failed: decoder state (first use), packet copy or holding buffer
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
 };
 
@@ -287,7 +293,8 @@ public:
     /// and writes more of that packet, so pass the next packet only once it reaches 0.
     ///
     /// @param input Pointer to the Opus packet (must not be nullptr; ignored while output is
-    ///              pending, when it may be nullptr with input_len 0)
+    ///              pending, when it may be nullptr with input_len 0). Must not overlap output:
+    ///              libopus reads the packet while it writes PCM.
     /// @param input_len Number of bytes in the packet (must not be 0, except as above)
     /// @param output Pointer to the output buffer (must not be nullptr). Must be aligned for
     /// int16_t
@@ -371,11 +378,14 @@ public:
     ///
     /// @note A packet that doesn't fit the output buffer is decoded one Opus frame at a time, as is
     ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
-    ///       alloca mode. Then the
-    ///       decoder keeps a copy of a packet that has several frames, and decodes a frame that
-    ///       doesn't fit the space left (any frame, with a buffer smaller than one Opus frame:
-    ///       3840 bytes for 20 ms at 48 kHz stereo) into a holding buffer of one Opus frame. Either
-    ///       allocation can fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED.
+    ///       alloca mode. Then, whenever the space left in a call can't take the next Opus frame,
+    ///       the decoder allocates a holding buffer of one Opus frame. Frame durations vary by
+    ///       packet (2.5 to 60 ms), so a buffer that is a whole number of 20 ms frames (3840 bytes
+    ///       each at 48 kHz stereo) still needs it for a 40 or 60 ms SILK frame; only a buffer that
+    ///       holds a whole packet never does. A multi-frame packet whose frames don't all start in
+    ///       the buffer is also copied, for the later calls. Either allocation can fail with
+    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and fails the
+    ///       stream (see OpusPacketResult).
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;
@@ -390,8 +400,8 @@ private:
     OpusPacketResult ensure_decoder();
 
     /// @brief Write the packet in flight frame by frame until the buffer or the packet ends
-    /// @param packet packet_copy_ (multi-frame), the caller's packet (single-frame), or nullptr
-    /// (PLC)
+    /// @param packet The caller's packet (no frames left for later calls), packet_copy_ (frames
+    /// left), or nullptr (PLC)
     OpusPacketResult emit(const uint8_t* packet, size_t packet_len, uint8_t* output, size_t usable,
                           size_t& bytes_written);
 

@@ -123,9 +123,13 @@ enum OggOpusResult : int8_t {
  *
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
- *       stream still can when a packet needs a buffer larger than any so far: a
- *       packet holding more than one Opus frame, or one that doesn't fit the
- *       output buffer. That packet, or what is left of it, is discarded too.
+ *       stream still can when a packet needs a buffer larger than any so far,
+ *       with an output buffer smaller than the packet: a copy of a multi-frame
+ *       packet whose frames don't all start in the buffer, or a holding buffer
+ *       for a frame the space left can't take. That packet, or what is left of
+ *       it, is discarded, and part of it may already have been decoded, so the
+ *       decoder history no longer matches the stream: treat the stream as
+ *       failed, and stop or reset() before decoding more.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -235,7 +239,8 @@ public:
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
      *
-     * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0)
+     * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0).
+     *              Must not overlap output: most packets are decoded straight from it.
      * @param input_len Number of bytes available in input
      * @param output Pointer to output buffer for PCM samples (must not be nullptr).
      *               The buffer should be aligned for int16_t access. Currently outputs
