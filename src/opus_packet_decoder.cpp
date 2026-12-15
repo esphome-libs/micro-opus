@@ -87,6 +87,7 @@ void OpusPacketDecoder::reset_unit() {
     this->plc_last_samples_ = 0;
     this->frame_count_ = 0;
     this->next_frame_ = 0;
+    this->parts_per_frame_ = 1;
     this->is_plc_ = false;
 }
 
@@ -202,8 +203,9 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return OPUS_PACKET_DECODER_SUCCESS;
     }
 
-    // Partial path: decode the packet one Opus frame at a time. Each frame that fits goes straight
-    // into output; only a frame larger than the space left is decoded into hold_.
+    // Partial path: decode the packet one unit at a time: an Opus frame, or a 20 ms part of a 40 or
+    // 60 ms SILK frame (opus_decode_single_frame_part.patch). Each unit that fits goes straight
+    // into output; only a unit larger than the space left is decoded into hold_.
     if (nb_samples <= 0) {
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
@@ -215,13 +217,17 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     if (count <= 0) {
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
-    this->frame_count_ = static_cast<uint16_t>(count);
+    // Every frame of a packet shares its TOC, so it splits into the same number of parts
+    const int parts = opus_decode_single_frame_parts(toc);
+    this->parts_per_frame_ = static_cast<uint8_t>(parts);
+    this->frame_count_ = static_cast<uint16_t>(count * parts);
     this->next_frame_ = 0;
     this->frame_out_bytes_ =
-        (static_cast<size_t>(nb_samples) / static_cast<size_t>(count)) * bytes_per_frame;
+        (static_cast<size_t>(nb_samples) / static_cast<size_t>(this->frame_count_)) *
+        bytes_per_frame;
 
-    // This call decodes every frame that starts in the buffer: the whole frames that fit, then
-    // one into hold_ if space is left. Frames past those are decoded on later calls, which get no
+    // This call decodes every unit that starts in the buffer: the whole units that fit, then one
+    // into hold_ if space is left. Units past those are decoded on later calls, which get no
     // input, so they need a copy of the packet. Make it before any output, so a failed allocation
     // loses nothing. Without a copy, the frames are read straight from the input; with one, every
     // call reads the copy.
@@ -231,7 +237,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     // usable can be as large as the caller's buffer
     const size_t frames_this_call =
         usable / this->frame_out_bytes_ + ((usable % this->frame_out_bytes_ != 0) ? 1U : 0U);
-    if (static_cast<size_t>(count) > frames_this_call) {
+    if (static_cast<size_t>(this->frame_count_) > frames_this_call) {
         if (!ensure_buffer(this->packet_copy_, this->packet_copy_capacity_, input_len)) {
             this->frame_count_ = 0;
             this->packet_len_ = 0;
@@ -291,6 +297,7 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     this->plc_last_samples_ = frame_size_samples - (units - 1) * this->plc_frame_samples_;
     this->frame_count_ = static_cast<uint16_t>(units);
     this->next_frame_ = 0;
+    this->parts_per_frame_ = 1;
     this->frame_out_bytes_ = this->plc_frame_samples_ * bytes_per_frame;
     this->packet_len_ = 0;
 
@@ -381,20 +388,29 @@ OpusPacketResult OpusPacketDecoder::decode_one_frame(const uint8_t* packet, size
         unsigned char toc = 0;
         int count = opus_packet_parse(packet, static_cast<opus_int32>(packet_len), &toc, frames,
                                       frame_sizes, nullptr);
-        if (count <= 0 || static_cast<int>(this->next_frame_) >= count) {
+        const int parts = this->parts_per_frame_;
+        const int frame = this->next_frame_ / parts;
+        const int part = this->next_frame_ % parts;
+        if (count <= 0 || frame >= count) {
             return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
         }
-        if (count == 1) {
+        if (parts > 1) {
+            // A 20 ms part of a 40 or 60 ms SILK frame (opus_decode_single_frame_part.patch)
+            decoded = opus_decode_single_frame_part(
+                this->opus_decoder_, toc, frames[frame],
+                static_cast<opus_int32>(frame_sizes[frame]), part == 0 ? 1 : 0,
+                reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples));
+        } else if (count == 1) {
             // A single-frame packet: decode as is
             decoded =
                 opus_decode(this->opus_decoder_, packet, static_cast<opus_int32>(packet_len),
                             reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples), 0);
         } else {
             // One frame with the packet's TOC (opus_decode_single_frame.patch); reads only
-            decoded = opus_decode_single_frame(
-                this->opus_decoder_, toc, frames[this->next_frame_],
-                static_cast<opus_int32>(frame_sizes[this->next_frame_]),
-                reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples));
+            decoded = opus_decode_single_frame(this->opus_decoder_, toc, frames[frame],
+                                               static_cast<opus_int32>(frame_sizes[frame]),
+                                               reinterpret_cast<int16_t*>(dest),
+                                               static_cast<int>(dest_samples));
         }
     }
 

@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -116,19 +117,25 @@ public:
         : channels_(static_cast<size_t>(channels)) {
         int err_a = 0;
         int err_b = 0;
+        int err_c = 0;
         whole_ = opus_decoder_create(SAMPLE_RATE, channels, &err_a);
         single_ = opus_decoder_create(SAMPLE_RATE, channels, &err_b);
-        check(err_a == OPUS_OK && err_b == OPUS_OK, "decoders created");
+        parts_ = opus_decoder_create(SAMPLE_RATE, channels, &err_c);
+        check(err_a == OPUS_OK && err_b == OPUS_OK && err_c == OPUS_OK, "decoders created");
         // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
         opus_decoder_ctl(whole_, OPUS_SET_GAIN(gain_q8));
         opus_decoder_ctl(single_, OPUS_SET_GAIN(gain_q8));
+        opus_decoder_ctl(parts_, OPUS_SET_GAIN(gain_q8));
 #pragma GCC diagnostic pop
+        // Floating point soft-clips each 20 ms part on its own, so loud output can differ there
+        parts_may_clip_ = gain_q8 > 0 && std::strstr(opus_get_version_string(), "fixed") == nullptr;
     }
     ~Pair() {
         opus_decoder_destroy(whole_);
         opus_decoder_destroy(single_);
+        opus_decoder_destroy(parts_);
     }
     Pair(const Pair&) = delete;
     Pair& operator=(const Pair&) = delete;
@@ -154,6 +161,10 @@ public:
         check(whole == single, message);
         std::snprintf(message, sizeof(message), "%s: same PCM", label);
         check(pcm_whole == pcm_single, message);
+        if (whole >= 0) {
+            // Same frame through opus_decode_single_frame_part(): 20 ms of room per part
+            decode_parts(toc_for_single, frame, len, frame_size, whole, pcm_whole, label);
+        }
         same_state(label);
         for (const int16_t sample : pcm_whole) {
             if (sample >= 32000 || sample <= -32000) {
@@ -161,6 +172,42 @@ public:
             }
         }
         return whole;
+    }
+
+    // Decode the frame in its parts (one call for a frame that isn't split) and compare with the
+    // whole decode's result
+    void decode_parts(uint8_t toc, const uint8_t* frame, opus_int32 len, int frame_size, int whole,
+                      const std::vector<int16_t>& pcm_whole, const char* label) {
+        const int parts = opus_decode_single_frame_parts(toc);
+        std::vector<int16_t> pcm_parts(pcm_whole.size(), 0);
+        int total = 0;
+        for (int part = 0; part < parts; ++part) {
+            const int room = (parts > 1) ? SAMPLE_RATE / 50 : frame_size;
+            const int got = opus_decode_single_frame_part(
+                parts_, toc, frame, len, part == 0 ? 1 : 0,
+                pcm_parts.data() + static_cast<size_t>(total) * channels_, room);
+            if (got < 0) {
+                total = got;
+                break;
+            }
+            total += got;
+        }
+        char message[160];
+        std::snprintf(message, sizeof(message), "%s: parts return the frame (%d vs %d)", label,
+                      total, whole);
+        check(total == whole, message);
+        if (!parts_may_clip_) {
+            std::snprintf(message, sizeof(message), "%s: parts give the same PCM", label);
+            check(pcm_parts == pcm_whole, message);
+        }
+        if (parts > 1) {
+            ++split_frames_;
+        }
+    }
+
+    // Frames decoded in more than one part so far
+    size_t split_frames() const {
+        return split_frames_;
     }
 
     // Output samples at or near full scale so far, where floating point soft-clips
@@ -172,8 +219,10 @@ public:
     void same_state(const char* label) {
         opus_uint32 range_whole = 0;
         opus_uint32 range_single = 0;
+        opus_uint32 range_parts = 0;
         opus_int32 duration_whole = 0;
         opus_int32 duration_single = 0;
+        opus_int32 duration_parts = 0;
         // OPUS_GET_* cast C-style inside the vendored libopus macros (opus_defines.h)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
@@ -181,10 +230,15 @@ public:
         opus_decoder_ctl(single_, OPUS_GET_FINAL_RANGE(&range_single));
         opus_decoder_ctl(whole_, OPUS_GET_LAST_PACKET_DURATION(&duration_whole));
         opus_decoder_ctl(single_, OPUS_GET_LAST_PACKET_DURATION(&duration_single));
+        opus_decoder_ctl(parts_, OPUS_GET_FINAL_RANGE(&range_parts));
+        opus_decoder_ctl(parts_, OPUS_GET_LAST_PACKET_DURATION(&duration_parts));
 #pragma GCC diagnostic pop
         char message[160];
         std::snprintf(message, sizeof(message), "%s: same final range and last duration", label);
         check(range_whole == range_single && duration_whole == duration_single, message);
+        std::snprintf(message, sizeof(message), "%s: parts: same final range and last duration",
+                      label);
+        check(range_whole == range_parts && duration_whole == duration_parts, message);
     }
 
     OpusDecoder* single() {
@@ -195,7 +249,10 @@ private:
     size_t channels_ = CHANNELS;
     OpusDecoder* whole_ = nullptr;
     OpusDecoder* single_ = nullptr;
+    OpusDecoder* parts_ = nullptr;
     size_t full_scale_samples_ = 0;
+    size_t split_frames_ = 0;
+    bool parts_may_clip_ = false;
 };
 
 void test_config(const Config& config, int out_channels) {
@@ -269,6 +326,122 @@ void test_limits() {
           "null frame with bytes: OPUS_BAD_ARG");
 }
 
+// A stream that switches between CELT, hybrid and SILK with 40 and 60 ms SILK frames, so split
+// SILK frames follow CELT and hybrid frames (CELT -> SILK redundancy and transitions, hybrid ->
+// SILK fades), hand off to CELT (SILK -> CELT redundancy at the end), and change bandwidth inside
+// SILK (redundancy decoded but not applied). Every frame of every packet goes through all three
+// decoders; 60 ms frames are also lost (0 bytes) once in a while, which conceals in parts.
+void test_mode_switches(int out_channels) {
+    std::printf("Mode switches with 40/60 ms SILK, %s output\n",
+                out_channels == 1 ? "mono" : "stereo");
+    constexpr int FORCE_MODE = 11002;  // OPUS_SET_FORCE_MODE_REQUEST (opus_private.h)
+    constexpr int SILK = 1000;
+    constexpr int HYBRID = 1001;
+    constexpr int CELT = 1002;
+    struct Segment {
+        int mode;
+        int frame_samples;
+        int count;
+        opus_int32 bitrate;
+        int bandwidth;
+    };
+    const Segment segments[] = {
+        // SILK can't code above wideband: with OPUS_AUTO a forced SILK frame may become hybrid
+        {CELT, 960, 3, 64000, OPUS_AUTO},
+        {SILK, 2880, 3, 24000, OPUS_BANDWIDTH_WIDEBAND},
+        {HYBRID, 960, 3, 40000, OPUS_BANDWIDTH_FULLBAND},
+        {SILK, 2880, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
+        {SILK, 1920, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
+        {CELT, 2880, 2, 64000, OPUS_AUTO},  // The first is coded as SILK with SILK -> CELT
+        {SILK, 1920, 2, 20000, OPUS_BANDWIDTH_NARROWBAND},
+        {SILK, 2880, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},  // SILK bandwidth switch
+        {HYBRID, 960, 2, 40000, OPUS_BANDWIDTH_FULLBAND},
+        {SILK, 1920, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
+        {CELT, 960, 2, 64000, OPUS_AUTO},
+        {SILK, 2880, 2, 24000, OPUS_BANDWIDTH_WIDEBAND},
+    };
+
+    int err = 0;
+    OpusEncoder* enc = opus_encoder_create(SAMPLE_RATE, CHANNELS, OPUS_APPLICATION_AUDIO, &err);
+    if (enc == nullptr || err != OPUS_OK) {
+        check(false, "mode switches: encoder created");
+        return;
+    }
+    std::vector<std::vector<uint8_t>> packets;
+    std::vector<int16_t> pcm;
+    std::vector<uint8_t> packet(1500);
+    int sample_pos = 0;
+    for (const Segment& segment : segments) {
+        // OPUS_SET_* cast C-style inside the vendored libopus macros (opus_defines.h)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+        opus_encoder_ctl(enc, OPUS_SET_BITRATE(segment.bitrate));
+        opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(segment.bandwidth));
+#pragma GCC diagnostic pop
+        opus_encoder_ctl(enc, FORCE_MODE, segment.mode);
+        for (int f = 0; f < segment.count; ++f) {
+            pcm.assign(static_cast<size_t>(segment.frame_samples) * CHANNELS, 0);
+            for (int i = 0; i < segment.frame_samples; ++i) {
+                const double t = static_cast<double>(sample_pos + i) / SAMPLE_RATE;
+                pcm[static_cast<size_t>(i) * CHANNELS] =
+                    static_cast<int16_t>(8000.0 * std::sin(2.0 * PI * 330.0 * t) +
+                                         2000.0 * std::sin(2.0 * PI * 2700.0 * t));
+                pcm[static_cast<size_t>(i) * CHANNELS + 1] =
+                    static_cast<int16_t>(6000.0 * std::sin(2.0 * PI * 495.0 * t));
+            }
+            sample_pos += segment.frame_samples;
+            const int len = opus_encode(enc, pcm.data(), segment.frame_samples, packet.data(),
+                                        static_cast<opus_int32>(packet.size()));
+            if (len <= 0) {
+                check(false, "mode switches: opus_encode");
+                break;
+            }
+            packets.emplace_back(packet.begin(), packet.begin() + len);
+        }
+    }
+    opus_encoder_destroy(enc);
+
+    // Decode every frame of every packet through the three decoders. Count split SILK frames that
+    // follow CELT or hybrid output, the case whose start the first part has to finish early.
+    Pair pair(0, out_channels);
+    int prev_mode = 0;
+    int after_celt = 0;
+    int after_hybrid = 0;
+    for (size_t p = 0; p < packets.size(); ++p) {
+        const std::vector<uint8_t>& pkt = packets[p];
+        const unsigned char* frames[48];
+        opus_int16 sizes[48];
+        unsigned char toc = 0;
+        const int count = opus_packet_parse(pkt.data(), static_cast<opus_int32>(pkt.size()), &toc,
+                                            frames, sizes, nullptr);
+        if (count <= 0) {
+            check(false, "mode switches: packet parses");
+            continue;
+        }
+        const int config = toc >> 3;
+        const int mode = (config < 12) ? SILK : (config < 16) ? HYBRID : CELT;
+        const bool split = opus_decode_single_frame_parts(toc) > 1;
+        if (split && prev_mode == CELT) {
+            ++after_celt;
+        }
+        if (split && prev_mode == HYBRID) {
+            ++after_hybrid;
+        }
+        for (int f = 0; f < count; ++f) {
+            // Every seventh split frame is lost: a 0-byte frame conceals its duration
+            const bool lose = split && p % 7 == 3;
+            pair.decode(toc, toc, frames[f], lose ? 0 : sizes[f], MAX_FRAME_SAMPLES,
+                        lose ? "mode switches, lost frame" : "mode switches");
+        }
+        prev_mode = mode;
+    }
+    check(after_celt > 0, "mode switches: a split SILK frame follows CELT");
+    check(after_hybrid > 0, "mode switches: a split SILK frame follows hybrid");
+    check(pair.split_frames() > 10, "mode switches: many frames split");
+    std::printf("  %zu packets, %zu split frames, %d after CELT, %d after hybrid\n", packets.size(),
+                pair.split_frames(), after_celt, after_hybrid);
+}
+
 }  // namespace
 
 int main() {
@@ -276,6 +449,8 @@ int main() {
     const Config configs[] = {
         {"SILK (VoIP, 12 kbit/s), 20 ms", OPUS_APPLICATION_VOIP, 12000, 960},
         {"SILK (VoIP, 12 kbit/s), 60 ms", OPUS_APPLICATION_VOIP, 12000, 2880},
+        // Decoder gain below unity: applied to every part, with no clipping to hide a mistake
+        {"SILK (VoIP, 12 kbit/s), 60 ms, -6 dB", OPUS_APPLICATION_VOIP, 12000, 2880, -6 * 256},
         {"Hybrid (VoIP, 32 kbit/s), 20 ms", OPUS_APPLICATION_VOIP, 32000, 960},
         {"CELT (low delay, 96 kbit/s), 20 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 96000, 960},
         {"CELT (low delay, 64 kbit/s), 2.5 ms", OPUS_APPLICATION_RESTRICTED_LOWDELAY, 64000, 120},
@@ -290,6 +465,8 @@ int main() {
         test_config(config, 2);
         test_config(config, 1);
     }
+    test_mode_switches(2);
+    test_mode_switches(1);
     test_limits();
 
     if (g_failures > 0) {

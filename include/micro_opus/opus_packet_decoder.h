@@ -462,7 +462,7 @@ private:
     size_t hold_capacity_{0};
     size_t hold_pos_{0};  // Undelivered bytes are [hold_pos_, hold_end_)
     size_t hold_end_{0};
-    size_t frame_out_bytes_{0};    // Output bytes per Opus frame of the packet in flight
+    size_t frame_out_bytes_{0};    // Output bytes per unit of the packet in flight
     size_t plc_frame_samples_{0};  // conceal_loss() samples per unit (at most 20 ms)
     size_t plc_last_samples_{0};   // conceal_loss() samples in the last unit (the remainder)
 
@@ -471,13 +471,15 @@ private:
     // Fixed output gain (Q7.8 dB) applied via OPUS_SET_GAIN; 0 = unity. From set_output_gain().
     int16_t output_gain_{0};
 
-    // Frames in the packet in flight, or conceal_loss() units (a long span has many)
+    // Units in the packet in flight (its Opus frames, or the 20 ms parts of its 40 or 60 ms SILK
+    // frames), or conceal_loss() units (a long span has many)
     uint16_t frame_count_{0};
-    uint16_t next_frame_{0};  // Next frame to decode; == frame_count_ once all are decoded
+    uint16_t next_frame_{0};  // Next unit to decode; == frame_count_ once all are decoded
 
     // 8-bit fields
 
-    bool is_plc_{false};  // The unit in flight is a conceal_loss() frame
+    bool is_plc_{false};          // The unit in flight is a conceal_loss() frame
+    uint8_t parts_per_frame_{1};  // Units per Opus frame of the packet in flight (1, 2 or 3)
 };
 
 }  // namespace micro_opus

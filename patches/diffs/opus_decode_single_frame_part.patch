@@ -1,0 +1,485 @@
+--- a/include/opus.h
++++ b/include/opus.h
+@@ -543,7 +543,42 @@
+     opus_int16 *pcm,
+     int frame_size
+ ) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(5);
++
++/** microOpus extension: the number of 20 ms parts opus_decode_single_frame_part() decodes a frame
++  * with this TOC in: 2 or 3 for a 40 or 60 ms SILK frame, otherwise 1 (the whole frame).
++  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
++  * @returns 1, 2 or 3
++  */
++OPUS_EXPORT int opus_decode_single_frame_parts(unsigned char toc);
+
++/** microOpus extension: as opus_decode_single_frame(), but a 40 or 60 ms SILK frame is decoded
++  * 20 ms at a time, so \a pcm needs room for 20 ms only. Call once per part
++  * (opus_decode_single_frame_parts()), in order, with \a first_part set on the first call. Every
++  * call for a frame must pass the same frame bytes (the buffer may move) and length, and no other
++  * decode may run on the decoder until the frame is done. The concatenated output and the decoder
++  * state after the last part match opus_decode() on the code 0 packet, except that floating-point
++  * builds soft-clip each part on its own. A frame that isn't split is decoded whole, as by
++  * opus_decode_single_frame(), on its one (first) call. After an error the frame is abandoned.
++  * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
++  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
++  * @param [in] frame <tt>char*</tt>: The frame's bytes, without TOC or length header
++  * @param [in] len <tt>opus_int32</tt>: Number of bytes in the frame (0 to 1275)
++  * @param [in] first_part <tt>int</tt>: 1 on the frame's first call, 0 on the others
++  * @param [out] pcm <tt>opus_int16*</tt>: Output signal (interleaved if 2 channels)
++  * @param [in] frame_size Number of samples per channel of available space in \a pcm; at least
++  *  20 ms for a split frame, the whole frame otherwise
++  * @returns Number of decoded samples per channel or @ref opus_errorcodes
++  */
++OPUS_EXPORT OPUS_WARN_UNUSED_RESULT int opus_decode_single_frame_part(
++    OpusDecoder *st,
++    unsigned char toc,
++    const unsigned char *frame,
++    opus_int32 len,
++    int first_part,
++    opus_int16 *pcm,
++    int frame_size
++) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(6);
++
+ /** Decode an Opus packet.
+   * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
+   * @param [in] data <tt>char*</tt>: Input payload. Use a NULL pointer to indicate packet loss
+--- a/src/opus_decoder.c
++++ b/src/opus_decoder.c
+@@ -91,6 +91,22 @@
+ #endif
+
+    opus_uint32  rangeFinal;
++
++   /* microOpus: a 40 or 60 ms SILK frame decoded 20 ms at a time by
++      opus_decode_single_frame_part(). Cleared on reset. */
++   int          part_active;      /* Parts of the frame are left to decode */
++   int          part_done;        /* 20 ms parts decoded so far */
++   int          part_count;       /* 20 ms parts in the frame (2 or 3) */
++   opus_int32   part_len;         /* Frame bytes */
++   int          part_plc;         /* 0- or 1-byte frame: concealment */
++   int          part_start_now;   /* Start-of-frame steps run with the first part */
++   int          part_transition;  /* CELT -> SILK transition without redundancy */
++   int          part_redundancy;
++   int          part_celt_to_silk;
++   opus_int32   part_redundancy_bytes;
++   opus_int32   part_len_left;    /* len after removing redundancy bytes */
++   opus_uint32  part_redundant_rng;
++   ec_dec       part_dec;         /* Range decoder between parts */
+ };
+
+ #if defined(ENABLE_HARDENING) || defined(ENABLE_ASSERTIONS)
+@@ -1027,9 +1043,414 @@
+    }
+    RESTORE_STACK;
+    return ret;
++}
++#endif
++
++/* microOpus extension: decode a 40 or 60 ms SILK frame 20 ms at a time.
++
++   libopus decodes such a frame as 2 or 3 SILK frames of 20 ms (silk_Decode() once per 20 ms),
++   then runs its CELT steps: redundancy and transitions, which change only the first 5 ms and the
++   last 2.5 ms of the frame. opus_decode_single_frame_part() returns after each 20 ms SILK frame
++   and keeps the range decoder in the decoder state, so a caller needs room for 20 ms, not 60.
++
++   The output and state match opus_decode() on the equivalent code 0 packet: the same operations
++   run in the same order on each of SILK and CELT, which don't share state. The one ordering
++   problem is the start of the frame: whether the redundant CELT frame or a transition fade
++   replaces its first 5 ms is coded after all the SILK data. When those steps can apply (the
++   previous frame was not plain SILK), the first part reads that data with a dry run of the SILK
++   frames on a copy of the SILK state, then runs the start steps on its own 20 ms. Otherwise every
++   CELT step runs with the last part, as in opus_decode_frame(). */
++
++#if !defined(ENABLE_DEEP_PLC) && !defined(ENABLE_OSCE)
++#define OPUS_SINGLE_FRAME_PARTS 1
++#endif
++
++int opus_decode_single_frame_parts(unsigned char toc)
++{
++#ifdef OPUS_SINGLE_FRAME_PARTS
++   if (opus_packet_get_mode(&toc) == MODE_SILK_ONLY)
++   {
++      /* At 48 kHz, so the count doesn't depend on the decoder's rate */
++      int samples = opus_packet_get_samples_per_frame(&toc, 48000);
++      if (samples > 960)
++         return samples/960;
++   }
++#else
++   (void)toc;
++#endif
++   return 1;
++}
++
++#ifdef OPUS_SINGLE_FRAME_PARTS
++
++/* As opus_decode_frame() after its SILK loop, for SILK-only: read whether the frame carries a
++   redundant CELT frame, and shrink the range decoder past it */
++static void silk_part_read_redundancy(ec_dec *dec, opus_int32 *len, int *redundancy,
++      int *celt_to_silk, opus_int32 *redundancy_bytes)
++{
++   *redundancy = 0;
++   *celt_to_silk = 0;
++   *redundancy_bytes = 0;
++   if (ec_tell(dec)+17 <= 8*(*len))
++   {
++      *redundancy = 1;
++      *celt_to_silk = ec_dec_bit_logp(dec, 1);
++      *redundancy_bytes = *len-((ec_tell(dec)+7)>>3);
++      *len -= *redundancy_bytes;
++      if (*len*8 < ec_tell(dec))
++      {
++         *len = 0;
++         *redundancy_bytes = 0;
++         *redundancy = 0;
++      }
++      dec->storage -= *redundancy_bytes;
++   }
++}
++
++/* Dry run of the frame's SILK data on a copy of the SILK state, to learn its redundancy before
++   the first part's output is final. scratch holds 20 ms; its contents are overwritten. A
++   function of its own so the copy leaves the pseudostack before the real decode. */
++static int silk_part_dry_run(OpusDecoder *st, opus_res *scratch)
++{
++   ec_dec dec;
++   silk_DecControlStruct control;
++   opus_int32 silk_frame_size;
++   int silk_size;
++   int i;
++   VARDECL(char, silk_copy);
++   ALLOC_STACK;
++
++   if (silk_Get_Decoder_Size(&silk_size))
++   {
++      RESTORE_STACK;
++      return OPUS_INTERNAL_ERROR;
++   }
++   ALLOC(silk_copy, silk_size, char);
++   OPUS_COPY(silk_copy, (char*)st+st->silk_dec_offset, silk_size);
++   dec = st->part_dec;
++   control = st->DecControl;
++   for (i=0;i<st->part_count;i++)
++   {
++      if (silk_Decode(silk_copy, &control, 0, i==0, &dec, scratch, &silk_frame_size, st->arch))
++      {
++         RESTORE_STACK;
++         return OPUS_INTERNAL_ERROR;
++      }
++   }
++   st->part_len_left = st->part_len;
++   silk_part_read_redundancy(&dec, &st->part_len_left, &st->part_redundancy,
++         &st->part_celt_to_silk, &st->part_redundancy_bytes);
++   RESTORE_STACK;
++   return OPUS_OK;
+ }
++
++/* Apply the decoder gain to n samples per channel, as opus_decode_frame() does */
++static void silk_part_gain(OpusDecoder *st, opus_res *pcm, int n)
++{
++   if(st->decode_gain)
++   {
++      int i;
++      opus_val32 gain;
++      gain = celt_exp2(MULT16_16_P15(QCONST16(6.48814081e-4f, 25), st->decode_gain));
++      for (i=0;i<n*st->channels;i++)
++      {
++         opus_val32 x;
++#ifdef ENABLE_RES24
++         x = MULT32_32_Q16(pcm[i],gain);
++#else
++         x = MULT16_32_P16(pcm[i],gain);
+ #endif
++         pcm[i] = SATURATE(x, 32767);
++      }
++   }
++}
+
++/* CELT setup that opus_decode_frame() runs after its SILK loop, before any CELT decode */
++static int silk_part_celt_bands(OpusDecoder *st, CELTDecoder *celt_dec)
++{
++   int endband = 17;
++   ALLOC_STACK;
++   if (st->bandwidth == OPUS_BANDWIDTH_NARROWBAND)
++      endband = 13;
++   MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_END_BAND(endband)));
++   MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_CHANNELS(st->stream_channels)));
++   RESTORE_STACK;
++   return OPUS_OK;
++}
++
++/* Decode the next 20 ms of a SILK frame of st->part_count parts into pcm */
++static int silk_part_decode(OpusDecoder *st, const unsigned char *data, opus_res *pcm)
++{
++   void *silk_dec;
++   CELTDecoder *celt_dec;
++   int i, c;
++   int F2_5, F5, F10, F20;
++   int first, last;
++   opus_int32 silk_frame_size;
++   const celt_coef *window;
++   const CELTMode *celt_mode;
++   VARDECL(opus_res, redundant_audio);
++   VARDECL(opus_res, pcm_transition);
++   ALLOC_STACK;
++
++   silk_dec = (char*)st+st->silk_dec_offset;
++   celt_dec = (CELTDecoder*)((char*)st+st->celt_dec_offset);
++   F20 = st->Fs/50;
++   F10 = F20>>1;
++   F5 = F10>>1;
++   F2_5 = F5>>1;
++   first = st->part_done == 0;
++   last = st->part_done == st->part_count-1;
++
++   if (first)
++   {
++      /* As opus_decode_frame() before its SILK loop, for SILK-only with data */
++      st->part_transition = st->prev_mode == MODE_CELT_ONLY;
++      if (st->prev_mode==MODE_CELT_ONLY)
++         silk_ResetDecoder( silk_dec );
++      st->DecControl.payloadSize_ms = IMAX(10, 1000 * (st->part_count*F20) / st->Fs);
++      st->DecControl.nChannelsInternal = st->stream_channels;
++      if( st->bandwidth == OPUS_BANDWIDTH_NARROWBAND ) {
++         st->DecControl.internalSampleRate = 8000;
++      } else if( st->bandwidth == OPUS_BANDWIDTH_MEDIUMBAND ) {
++         st->DecControl.internalSampleRate = 12000;
++      } else {
++         st->DecControl.internalSampleRate = 16000;
++      }
++      st->DecControl.enable_deep_plc = st->complexity >= 5;
++      ec_dec_init(&st->part_dec, (unsigned char*)data, st->part_len);
++      st->part_redundant_rng = 0;
++      /* The start steps can change the first 5 ms only after a frame that wasn't plain SILK */
++      st->part_start_now = st->prev_mode != MODE_SILK_ONLY || st->prev_redundancy;
++      if (st->part_start_now)
++      {
++         int ret = silk_part_dry_run(st, pcm);
++         if (ret < 0)
++         {
++            RESTORE_STACK;
++            return ret;
++         }
++      }
++   }
++
++   /* The frame may have moved between calls; the range decoder keeps offsets into it */
++   st->part_dec.buf = (unsigned char*)data;
++   if (silk_Decode(silk_dec, &st->DecControl, 0, first, &st->part_dec, pcm, &silk_frame_size,
++         st->arch))
++   {
++      RESTORE_STACK;
++      return OPUS_INTERNAL_ERROR;
++   }
++   celt_assert(silk_frame_size == F20);
++
++   MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_GET_MODE(&celt_mode)));
++   window = celt_mode->window;
++
++   if (first && st->part_start_now)
++   {
++      /* opus_decode_frame()'s steps after the SILK loop that touch the start of the frame, in
++         its order. They only use CELT state, which the SILK frames still to come don't touch. */
++      int redundancy = st->part_redundancy;
++      int celt_to_silk = st->part_celt_to_silk;
++      int transition = st->part_transition && !redundancy;
++      ALLOC(pcm_transition, transition ? F5*st->channels : ALLOC_NONE, opus_res);
++      if (transition)
++         opus_decode_frame(st, NULL, 0, pcm_transition, F5, 0 ARG_QEXT(NULL));
++      MUST_SUCCEED(silk_part_celt_bands(st, celt_dec));
++      ALLOC(redundant_audio, redundancy ? F5*st->channels : ALLOC_NONE, opus_res);
++      if (redundancy && celt_to_silk)
++      {
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
++         celt_decode_with_ec(celt_dec, data+st->part_len_left, st->part_redundancy_bytes,
++                             redundant_audio, F5, NULL, 0);
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_GET_FINAL_RANGE(&st->part_redundant_rng)));
++      }
++      MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(17)));
++      if (st->prev_mode == MODE_HYBRID && !(redundancy && celt_to_silk && st->prev_redundancy))
++      {
++         unsigned char silence[2] = {0xFF, 0xFF};
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
++         celt_decode_with_ec(celt_dec, silence, 2, pcm, F2_5, NULL, 1);
++      }
++      if (redundancy && celt_to_silk && (st->prev_mode != MODE_SILK_ONLY || st->prev_redundancy))
++      {
++         for (c=0;c<st->channels;c++)
++         {
++            for (i=0;i<F2_5;i++)
++               pcm[st->channels*i+c] = redundant_audio[st->channels*i+c];
++         }
++         smooth_fade(redundant_audio+st->channels*F2_5, pcm+st->channels*F2_5,
++                     pcm+st->channels*F2_5, F2_5, st->channels, window, st->Fs);
++      }
++      if (transition)
++      {
++         for (i=0;i<st->channels*F2_5;i++)
++            pcm[i] = pcm_transition[i];
++         smooth_fade(pcm_transition+st->channels*F2_5, pcm+st->channels*F2_5,
++                     pcm+st->channels*F2_5, F2_5, st->channels, window, st->Fs);
++      }
++   }
++
++   if (last)
++   {
++      /* The rest of opus_decode_frame() after its SILK loop */
++      int redundancy, celt_to_silk;
++      opus_int32 redundancy_bytes;
++      opus_int32 len = st->part_len;
++      silk_part_read_redundancy(&st->part_dec, &len, &redundancy, &celt_to_silk,
++            &redundancy_bytes);
++      if (st->part_start_now)
++      {
++         celt_assert(redundancy == st->part_redundancy && celt_to_silk == st->part_celt_to_silk);
++      } else {
++         /* After plain SILK nothing touches the start; a CELT -> SILK redundant frame is
++            decoded but not used */
++         MUST_SUCCEED(silk_part_celt_bands(st, celt_dec));
++      }
++      ALLOC(redundant_audio, redundancy ? F5*st->channels : ALLOC_NONE, opus_res);
++      if (!st->part_start_now)
++      {
++         if (redundancy && celt_to_silk)
++         {
++            MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
++            celt_decode_with_ec(celt_dec, data+len, redundancy_bytes,
++                                redundant_audio, F5, NULL, 0);
++            MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_GET_FINAL_RANGE(&st->part_redundant_rng)));
++         }
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(17)));
++      }
++      st->rangeFinal = st->part_dec.rng;
++      if (redundancy && !celt_to_silk)
++      {
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_RESET_STATE));
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
++         celt_decode_with_ec(celt_dec, data+len, redundancy_bytes, redundant_audio, F5, NULL, 0);
++         MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_GET_FINAL_RANGE(&st->part_redundant_rng)));
++         smooth_fade(pcm+st->channels*(F20-F2_5), redundant_audio+st->channels*F2_5,
++                     pcm+st->channels*(F20-F2_5), F2_5, st->channels, window, st->Fs);
++      }
++      silk_part_gain(st, pcm, F20);
++      if (len <= 1)
++         st->rangeFinal = 0;
++      else
++         st->rangeFinal ^= st->part_redundant_rng;
++      st->prev_mode = MODE_SILK_ONLY;
++      st->prev_redundancy = redundancy && !celt_to_silk;
++   } else {
++      silk_part_gain(st, pcm, F20);
++   }
++
++   RESTORE_STACK;
++   return F20;
++}
++
++static int opus_decode_single_frame_part_native(OpusDecoder *st, unsigned char toc,
++      const unsigned char *frame, opus_int32 len, int first_part, opus_res *pcm, int frame_size,
++      int soft_clip)
++{
++   int ret;
++   int F20;
++   VALIDATE_OPUS_DECODER(st);
++   if (len<0 || (frame==NULL && len>0))
++      return OPUS_BAD_ARG;
++   if (len>1275)
++      return OPUS_INVALID_PACKET;
++   F20 = st->Fs/50;
++   if (frame_size < F20)
++      return OPUS_BUFFER_TOO_SMALL;
++
++   if (first_part)
++   {
++      st->part_active = 0;
++      st->part_done = 0;
++      st->part_count = opus_decode_single_frame_parts(toc);
++      st->part_len = len;
++      st->part_plc = len <= 1;
++      /* As opus_decode_native() before decoding the frame */
++      st->mode = opus_packet_get_mode(&toc);
++      st->bandwidth = opus_packet_get_bandwidth(&toc);
++      st->frame_size = opus_packet_get_samples_per_frame(&toc, st->Fs);
++      st->stream_channels = opus_packet_get_nb_channels(&toc);
++   } else if (!st->part_active || len != st->part_len) {
++      return OPUS_BAD_ARG;
++   }
++
++   if (st->part_plc)
++   {
++      /* A 0- or 1-byte frame conceals its duration in 20 ms steps, as opus_decode_frame() does
++         internally */
++      ret = opus_decode_frame(st, NULL, 0, pcm, F20, 0 ARG_QEXT(NULL));
++   } else {
++      ret = silk_part_decode(st, frame, pcm);
++   }
++   if (ret < 0)
++   {
++      st->part_active = 0;
++      return ret;
++   }
++   st->part_done++;
++   st->part_active = st->part_done < st->part_count;
++   if (!st->part_active)
++      st->last_packet_duration = st->part_count*F20;
++#ifndef FIXED_POINT
++   if (soft_clip)
++      opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
++   else
++      st->softclip_mem[0]=st->softclip_mem[1]=0;
++#else
++   (void)soft_clip;
++#endif
++   return ret;
++}
++
++#endif /* OPUS_SINGLE_FRAME_PARTS */
++
++int opus_decode_single_frame_part(OpusDecoder *st, unsigned char toc, const unsigned char *frame,
++      opus_int32 len, int first_part, opus_int16 *pcm, int frame_size)
++{
++#ifdef OPUS_SINGLE_FRAME_PARTS
++   if (opus_decode_single_frame_parts(toc) > 1)
++   {
++# if defined(FIXED_POINT) && !defined(ENABLE_RES24)
++      if(frame_size<=0)
++         return OPUS_BAD_ARG;
++      return opus_decode_single_frame_part_native(st, toc, frame, len, first_part, pcm,
++            frame_size, 0);
++# else
++      VARDECL(opus_res, out);
++      int ret;
++      ALLOC_STACK;
++      if(frame_size<=0)
++      {
++         RESTORE_STACK;
++         return OPUS_BAD_ARG;
++      }
++      /* One part at most: size the scratch for 20 ms */
++      frame_size = IMIN(frame_size, st->Fs/50);
++      ALLOC(out, frame_size*st->channels, opus_res);
++      ret = opus_decode_single_frame_part_native(st, toc, frame, len, first_part, out, frame_size,
++            OPTIONAL_CLIP);
++      if (ret > 0)
++      {
++#  if defined(FIXED_POINT)
++         int i;
++         for (i=0;i<ret*st->channels;i++)
++            pcm[i] = RES2INT16(out[i]);
++#  else
++         celt_float2int16(out, pcm, ret*st->channels, st->arch);
++#  endif
++      }
++      RESTORE_STACK;
++      return ret;
++# endif
++   }
++#endif
++   /* A frame that isn't split: decode it whole */
++   if (!first_part)
++      return OPUS_BAD_ARG;
++   return opus_decode_single_frame(st, toc, frame, len, pcm, frame_size);
++}
++
+ #if defined(FIXED_POINT) && defined(ENABLE_RES24)
+ int opus_decode24(OpusDecoder *st, const unsigned char *data,
+       opus_int32 len, opus_int32 *pcm, int frame_size, int decode_fec)
