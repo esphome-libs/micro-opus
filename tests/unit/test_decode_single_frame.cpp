@@ -25,6 +25,7 @@
 #include "opus.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -108,14 +109,20 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
     return packets;
 }
 
-// Two decoders, one decoding code 0 packets with opus_decode(), one decoding the same frames with
-// opus_decode_single_frame()
+// Whether libopus is a floating-point build, which soft-clips each 20 ms part on its own
+bool float_build() {
+    return std::strstr(opus_get_version_string(), "fixed") == nullptr;
+}
+
+// Three decoders: one decoding code 0 packets with opus_decode(), one decoding the same frames
+// with opus_decode_single_frame(), and one with opus_decode_single_frame_part()
 class Pair {
 public:
     // channels is the decoders' output channel count; the stream is stereo, so mono output
     // exercises libopus's downmix (and, in floating point, conversion and soft clipping of it)
     explicit Pair(int gain_q8 = 0, int channels = CHANNELS)
-        : channels_(static_cast<size_t>(channels)) {
+        // Loud output can differ per part where floating point soft-clips
+        : channels_(static_cast<size_t>(channels)), parts_may_clip_(gain_q8 > 0 && float_build()) {
         int err_a = 0;
         int err_b = 0;
         int err_c = 0;
@@ -130,8 +137,6 @@ public:
         opus_decoder_ctl(single_, OPUS_SET_GAIN(gain_q8));
         opus_decoder_ctl(parts_, OPUS_SET_GAIN(gain_q8));
 #pragma GCC diagnostic pop
-        // Floating point soft-clips each 20 ms part on its own, so loud output can differ there
-        parts_may_clip_ = gain_q8 > 0 && std::strstr(opus_get_version_string(), "fixed") == nullptr;
     }
     ~Pair() {
         opus_decoder_destroy(whole_);
@@ -208,7 +213,7 @@ public:
 
     // Skip the parts' PCM comparison in floating point, for output that may reach full scale
     void allow_part_clipping() {
-        parts_may_clip_ = std::strstr(opus_get_version_string(), "fixed") == nullptr;
+        parts_may_clip_ = float_build();
     }
 
     // Frames decoded in more than one part so far
