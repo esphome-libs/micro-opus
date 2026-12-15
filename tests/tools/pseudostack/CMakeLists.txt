@@ -24,8 +24,10 @@ endif()
 
 set(MICRO_OPUS_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 # Must match between the libraries and probe_shim.c. The probe never uses a buffer of this size;
-# only the bound arithmetic depends on it.
-set(PROBE_GSS 120000)
+# only the bound arithmetic, and the decisions src/pseudostack_limits.h makes from it, depend on it.
+# -DPROBE_GSS=32768 measures OpusPacketDecoder as a floating-point build of that size runs it: one
+# Opus frame at a time, whatever the output buffer.
+set(PROBE_GSS 120000 CACHE STRING "GLOBAL_STACK_SIZE the probed libraries are compiled with")
 set(PROBE_LIB_DEFS ENABLE_HARDENING OVERRIDE_celt_fatal GLOBAL_STACK_SIZE=${PROBE_GSS})
 
 find_package(Threads REQUIRED)

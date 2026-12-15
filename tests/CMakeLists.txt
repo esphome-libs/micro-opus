@@ -123,6 +123,7 @@ micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence ac
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
 micro_opus_add_unit_test(test_alloc_retry)       # Multistream allocation failure is retryable
 micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
+micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
 # streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
 set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -131,6 +132,7 @@ if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
         ${OPUS_ALLOCATION_MODE} GLOBAL_STACK_SIZE=${OPUS_PSEUDOSTACK_SIZE})
 endif()
 target_compile_definitions(test_multistream_guard PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
+target_compile_definitions(test_large_output_buffer PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
 
 # Compile the fault-injection hooks (src/test_hooks.h) into this host build only; test_alloc_retry
 # uses them. The ESP-IDF component and the host examples never define this.
@@ -167,9 +169,12 @@ opus_set_common_definitions(micro_opus_float)
 opus_set_optimization_flags(micro_opus_float)
 _opus_configure_host_allocation(micro_opus_float)
 # The 1 s concealment reference in test_partial_output is one opus_decode(NULL) call, whose float
-# copy alone is 384 KB at 48 kHz stereo.
+# copy alone is 384 KB at 48 kHz stereo. Tests that read src/pseudostack_limits.h for this library
+# compile with the same size.
+set(MICRO_OPUS_FLOAT_STACK_SIZE 524288)
 target_compile_definitions(micro_opus_float PRIVATE
-    FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX GLOBAL_STACK_SIZE=524288)
+    FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX
+    GLOBAL_STACK_SIZE=${MICRO_OPUS_FLOAT_STACK_SIZE})
 find_package(Threads REQUIRED)
 target_link_libraries(micro_opus_float PUBLIC micro_ogg_demuxer PRIVATE Threads::Threads m)
 
@@ -178,6 +183,21 @@ target_link_libraries(test_partial_output_float PRIVATE micro_opus_float test_su
 micro_opus_test_warnings(test_partial_output_float)
 add_test(NAME test_partial_output_float COMMAND test_partial_output_float)
 set_tests_properties(test_partial_output_float PROPERTIES LABELS unit)
+
+# The float library is far above the whole-packet size, so it keeps the fast path, and its output
+# must stay what one opus_decode() per packet gives
+add_executable(test_large_output_buffer_float unit/test_large_output_buffer.cpp)
+target_link_libraries(test_large_output_buffer_float PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_large_output_buffer_float)
+set(MICRO_OPUS_FLOAT_TEST_DEFS REQUIRE_WHOLE_PACKET
+    MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
+    list(APPEND MICRO_OPUS_FLOAT_TEST_DEFS
+        ${OPUS_ALLOCATION_MODE} GLOBAL_STACK_SIZE=${MICRO_OPUS_FLOAT_STACK_SIZE})
+endif()
+target_compile_definitions(test_large_output_buffer_float PRIVATE ${MICRO_OPUS_FLOAT_TEST_DEFS})
+add_test(NAME test_large_output_buffer_float COMMAND test_large_output_buffer_float)
+set_tests_properties(test_large_output_buffer_float PROPERTIES LABELS unit)
 
 # ==============================================================================
 # Small-pseudostack library for the multistream guard test
@@ -224,6 +244,49 @@ add_test(NAME test_multistream_guard_small COMMAND test_multistream_guard_small)
 set_tests_properties(test_multistream_guard_small PROPERTIES LABELS unit)
 
 # ==============================================================================
+# Small floating-point pseudostack library for the large-output-buffer test
+#
+# Floating point with a 32768-byte pseudostack: the "Decode to mono or stereo output" size, below
+# the 69632 a whole 120 ms packet needs in one opus_decode() call. OpusPacketDecoder must then decode
+# one Opus frame at a time even into a buffer that holds the whole packet. ENABLE_HARDENING turns an
+# overrun into an abort, as for the multistream guard library above.
+# ==============================================================================
+
+set(MICRO_OPUS_FLOAT_SMALL_STACK_SOURCES
+    ${OPUS_BASE_SOURCES} ${OPUS_DECODER_SOURCES} ${OPUS_ENCODER_SOURCES} ${CELT_SOURCES}
+    ${SILK_BASE_SOURCES} ${SILK_FLOAT_SOURCES}
+    ${MICRO_OPUS_ROOT}/src/opus_header.cpp
+    ${MICRO_OPUS_ROOT}/src/ogg_opus_decoder.cpp
+    ${MICRO_OPUS_ROOT}/src/opus_packet_decoder.cpp
+    ${MICRO_OPUS_ROOT}/patches/thread_local_stack.c)
+add_library(micro_opus_float_small_stack STATIC ${MICRO_OPUS_FLOAT_SMALL_STACK_SOURCES})
+target_include_directories(micro_opus_float_small_stack PUBLIC
+    ${MICRO_OPUS_STAGED}/include ${MICRO_OPUS_ROOT}/include)
+target_include_directories(micro_opus_float_small_stack PRIVATE
+    ${MICRO_OPUS_STAGED} ${MICRO_OPUS_STAGED}/celt ${MICRO_OPUS_STAGED}/silk
+    ${MICRO_OPUS_STAGED}/silk/float ${MICRO_OPUS_ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/micro-opus)
+target_include_directories(micro_opus_float_small_stack BEFORE PRIVATE ${MICRO_OPUS_ROOT}/patches)
+opus_set_common_definitions(micro_opus_float_small_stack)
+opus_set_optimization_flags(micro_opus_float_small_stack)
+target_compile_definitions(micro_opus_float_small_stack PRIVATE
+    FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX THREADSAFE_PSEUDOSTACK
+    GLOBAL_STACK_SIZE=32768 ENABLE_HARDENING)
+target_link_libraries(micro_opus_float_small_stack
+    PUBLIC micro_ogg_demuxer PRIVATE Threads::Threads m)
+
+add_executable(test_large_output_buffer_float_small unit/test_large_output_buffer.cpp)
+target_link_libraries(test_large_output_buffer_float_small
+    PRIVATE micro_opus_float_small_stack test_support)
+micro_opus_test_warnings(test_large_output_buffer_float_small)
+# REQUIRE_FRAME_AT_A_TIME makes the test fail to compile if these settings ever stop meaning "too
+# small for a whole-packet decode" (it would otherwise compare against the fast path and pass)
+target_compile_definitions(test_large_output_buffer_float_small PRIVATE
+    THREADSAFE_PSEUDOSTACK GLOBAL_STACK_SIZE=32768 REQUIRE_FRAME_AT_A_TIME
+    MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+add_test(NAME test_large_output_buffer_float_small COMMAND test_large_output_buffer_float_small)
+set_tests_properties(test_large_output_buffer_float_small PROPERTIES LABELS unit)
+
+# ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
 #
 # These use shell drivers, so they are gated to non-Windows hosts. The unit tests above run
@@ -256,6 +319,18 @@ if(NOT WIN32)
                 $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>
                 ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR} 48000 100)
     set_tests_properties(conformance_vectors_partial
+        PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
+
+    # Floating point at 32768 bytes, hardened: decode_vectors' output buffer holds a whole 120 ms
+    # packet, so this is the frame-at-a-time path conforming where the fast path would overflow.
+    add_executable(decode_vectors_float_small conformance/decode_vectors.cpp)
+    target_link_libraries(decode_vectors_float_small PRIVATE micro_opus_float_small_stack)
+    micro_opus_test_warnings(decode_vectors_float_small)
+    add_test(NAME conformance_vectors_float_small
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/conformance/run_vectors.sh
+                $<TARGET_FILE:decode_vectors_float_small> $<TARGET_FILE:opus_compare>
+                ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR}/float_small)
+    set_tests_properties(conformance_vectors_float_small
         PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 endif()
 

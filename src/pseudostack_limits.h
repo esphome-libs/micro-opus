@@ -14,7 +14,8 @@
 
 /* Pseudostack limits
  * The pseudostack size this build was configured with and what the decoders need from it, so a
- * stream that would overflow it is rejected before any audio is decoded (libopus never checks).
+ * stream that would overflow it is rejected before any audio is decoded, and a decode path that
+ * would overflow it is not taken (libopus never checks).
  *
  * The size comes from GLOBAL_STACK_SIZE: CONFIG_OPUS_PSEUDOSTACK_SIZE on ESP-IDF
  * (cmake/esp-idf.cmake), OPUS_PSEUDOSTACK_SIZE on the host (cmake/host.cmake). The needs are the
@@ -48,11 +49,26 @@ constexpr size_t MULTISTREAM_DECODE_PSEUDOSTACK_NEED = 69632;
 constexpr bool MULTISTREAM_DECODE_FITS_PSEUDOSTACK =
     PSEUDOSTACK_SIZE >= MULTISTREAM_DECODE_PSEUDOSTACK_NEED;
 
+// "Decode a whole 120 ms packet in one call" in the README's Pseudostack Sizing table: what
+// OpusPacketDecoder's fast path (one opus_decode() call for a packet that fits the output buffer)
+// needs. In floating point opus_decode() converts through a float copy of everything it decodes,
+// so the need grows with the packet; below this size OpusPacketDecoder always decodes one Opus
+// frame at a time, which needs only the "Decode to mono or stereo output" row. In fixed point the
+// rows are the same and the Kconfig minimum covers them, so the fast path is always taken.
+#ifdef FIXED_POINT
+constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK = true;
+#else
+constexpr size_t WHOLE_PACKET_DECODE_PSEUDOSTACK_NEED = 69632;
+constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK =
+    PSEUDOSTACK_SIZE >= WHOLE_PACKET_DECODE_PSEUDOSTACK_NEED;
+#endif
+
 #else
 
 // alloca / VAR_ARRAYS: working memory comes from the calling task's stack, which micro-opus can't
 // see, so there is nothing to check
 constexpr bool MULTISTREAM_DECODE_FITS_PSEUDOSTACK = true;
+constexpr bool WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK = true;
 
 #endif
 

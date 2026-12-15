@@ -20,6 +20,7 @@
 
 #include "decoder_memory.h"
 #include "opus.h"
+#include "pseudostack_limits.h"
 
 #include <algorithm>
 #include <climits>
@@ -185,8 +186,11 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         this->required_output_bytes_ = static_cast<size_t>(nb_samples) * bytes_per_frame;
     }
 
-    // Fast path: the whole packet fits, so decode it in one call with no split or copy.
-    if (nb_samples > 0 && usable >= this->required_output_bytes_) {
+    // Fast path: the whole packet fits, so decode it in one call with no split or copy. Taken only
+    // when the pseudostack has room for a whole-packet decode (pseudostack_limits.h); otherwise the
+    // partial path below decodes each frame straight into the caller's buffer, with no hold_.
+    if (WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK && nb_samples > 0 &&
+        usable >= this->required_output_bytes_) {
         int max_frame_size =
             static_cast<int>(std::min(usable / bytes_per_frame, static_cast<size_t>(INT_MAX)));
         int decoded = opus_decode(this->opus_decoder_, input, static_cast<opus_int32>(input_len),
@@ -200,7 +204,8 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return OPUS_PACKET_DECODER_SUCCESS;
     }
 
-    // Partial path: decode the packet one Opus frame at a time.
+    // Partial path: decode the packet one Opus frame at a time. Each frame that fits goes straight
+    // into output; only a frame larger than the space left is decoded into hold_.
     if (nb_samples <= 0) {
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
