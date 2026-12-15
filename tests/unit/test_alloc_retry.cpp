@@ -598,9 +598,15 @@ bool test_ogg_hold_failure(const PacketFixture& fixture) {
         expect_ogg_matches("holding-buffer failure dropping a rejected packet",
                            make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true, 1);
 
-    // As above, but dropping the rest fails again on the next call (emit_audio()'s discard of a
-    // rejected packet, which is mid-stream, so it can't reset): that call reports the failure
-    // with nothing written and keeps the rest in flight, and the call after it carries on.
+    // A rejected packet that is also the stream's last: a failed drop resets the packet decoder,
+    // as nothing follows, so the stream ends cleanly
+    pass &= expect_ogg_matches("holding-buffer failure dropping a rejected last packet",
+                               make_ogg_of_packet(fixture, 0, {packet, 100}), 2, true, 1);
+
+    // As above (the rejected packet mid-stream), but dropping the rest fails again on the next call
+    // (emit_audio()'s discard of a rejected packet, which is mid-stream, so it can't reset): that
+    // call reports the failure with nothing written and keeps the rest in flight, and the call
+    // after it carries on.
     pass &= expect_ogg_matches("holding-buffer failure dropping a rejected packet, twice",
                                make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true,
                                1, 2, 1);
