@@ -623,8 +623,9 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
             written += (keep_hi - keep_lo) * frame_bytes;
         }
 
-        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0) {
-            break;  // The buffer is full or the packet is spent
+        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0 ||
+            window_pos_ >= window_hi_) {
+            break;  // The buffer is full, the packet is spent, or the rest is out of the window
         }
         pulled_bytes = 0;
         OpusPacketResult packet_result =
@@ -638,11 +639,21 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
         }
     }
 
-    // If the buffer filled exactly where end trimming starts, drop the trimmed tail now so
+    // Once the window ends, drop the rest (a trimmed tail, or a rejected packet's rest) now so
     // packet_in_flight_ agrees with get_pending_samples().
     if (window_pos_ >= window_hi_) {
         OpusPacketResult packet_result = discard_pending(*packet_decoder_);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            // With a nonempty window, what is left past it is end trimming: the tail of the
+            // stream's last packet. Nothing follows it, so if dropping it fails, reset the packet
+            // decoder instead (its history has no later packet to serve) and keep what was
+            // written. A rejected packet (empty window) keeps its rest in flight to retry.
+            if (eos_seen_ && window_hi_ > 0) {
+                packet_decoder_->reset();
+                packet_in_flight_ = false;
+                samples_decoded = written / frame_bytes;
+                return OGG_OPUS_OK;
+            }
             return settle_failed_pull(map_packet_decoder_result(packet_result),
                                       written / frame_bytes, samples_decoded);
         }

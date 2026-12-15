@@ -531,7 +531,7 @@ std::vector<uint8_t> make_ogg_of_packet(const PacketFixture& fixture, uint16_t p
 // Decode stream with a one-Opus-frame buffer, letting `skip` decoder allocations through and
 // failing the next one, and compare with a whole-packet decode that injects nothing
 bool expect_ogg_matches(const char* label, const std::vector<uint8_t>& stream, int skip,
-                        bool allow_rejected, int expected_rejected, bool tail_in_flight) {
+                        bool allow_rejected, int expected_rejected) {
     std::vector<int16_t> reference;
     {
         OggRun run;
@@ -558,17 +558,14 @@ bool expect_ogg_matches(const char* label, const std::vector<uint8_t>& stream, i
     ok &= run.stalls == 0;
     ok &= pcm == reference;
 
-    if (tail_in_flight) {
-        // The input ended with the trimmed tail still to drop (nothing pending to output): one
-        // more call drops it and succeeds with no samples. (With nothing in flight, a call after
-        // the EOS page is rejected instead.)
-        std::vector<uint8_t> out(FRAME_BYTES);
-        size_t consumed = 0;
-        size_t samples = 0;
-        ok &= decoder.decode(nullptr, 0, out.data(), out.size(), consumed, samples) ==
-              micro_opus::OGG_OPUS_OK;
-        ok &= samples == 0;
-    }
+    // The stream is done: nothing is left in flight, so a call after the EOS page reaches the
+    // end-of-stream check and is rejected
+    std::vector<uint8_t> out(FRAME_BYTES);
+    size_t consumed = 0;
+    size_t samples = 0;
+    ok &= decoder.decode(nullptr, 0, out.data(), out.size(), consumed, samples) ==
+          micro_opus::OGG_OPUS_INPUT_INVALID;
+    ok &= samples == 0;
 
     std::printf("OggOpusDecoder %s: %s\n", label, ok ? "audio matches, no stalls" : "FAILED");
     return ok;
@@ -587,24 +584,24 @@ bool test_ogg_hold_failure(const PacketFixture& fixture) {
     // The first audio packet allocates the libopus state, then the packet copy (a one-frame
     // buffer leaves five frames for later), then the holding buffer: pre-skip keeps only part of
     // the first frame, so the next pull has less than a frame of room. Fail that third one.
-    pass &=
-        expect_ogg_matches("holding-buffer allocation failure on a later pull",
-                           make_ogg_of_packet(fixture, PRE_SKIP, {packet, 2 * packet, 3 * packet}),
-                           2, false, 0, false);
+    pass &= expect_ogg_matches(
+        "holding-buffer allocation failure on a later pull",
+        make_ogg_of_packet(fixture, PRE_SKIP, {packet, 2 * packet, 3 * packet}), 2, false, 0);
 
     // A packet whose granule position goes backwards is rejected after its first frame, and the
     // rest is dropped through a small scratch buffer, which needs the holding buffer (no
     // pre-skip, so nothing allocated it before). Failing it leaves the rest in flight; the next
     // call drops it and goes on to the next packet in the same call.
-    pass &= expect_ogg_matches("holding-buffer failure dropping a rejected packet",
-                               make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true,
-                               1, false);
+    pass &=
+        expect_ogg_matches("holding-buffer failure dropping a rejected packet",
+                           make_ogg_of_packet(fixture, 0, {packet, 100, 2 * packet}), 2, true, 1);
 
     // End trimming hides the last two frames of the last packet. Dropping them needs the holding
-    // buffer; failing it returns the visible samples and leaves the tail in flight.
+    // buffer; failing it returns the visible samples and resets the packet decoder, since nothing
+    // follows the tail, so the stream ends cleanly.
     pass &= expect_ogg_matches("holding-buffer failure dropping a trimmed tail",
                                make_ogg_of_packet(fixture, 0, {packet, 2 * packet - 2000}), 2,
-                               false, 0, true);
+                               false, 0);
     return pass;
 }
 
