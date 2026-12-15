@@ -67,6 +67,11 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(config.bitrate));
+    if (config.frame_samples > 960) {
+        // Only SILK codes one frame longer than 20 ms; CELT and hybrid split it into 20 ms frames
+        // in a code 3 packet. Hybrid needs super-wideband or wider, so cap the bandwidth.
+        opus_encoder_ctl(enc, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
+    }
 #pragma GCC diagnostic pop
     std::vector<int16_t> pcm(static_cast<size_t>(config.frame_samples) * CHANNELS);
     std::vector<uint8_t> packet(1500);
@@ -83,6 +88,15 @@ std::vector<std::vector<uint8_t>> encode(const Config& config, int count) {
                                     static_cast<opus_int32>(packet.size()));
         if (len <= 0) {
             std::printf("  FAIL: opus_encode returned %d\n", len);
+            ++g_failures;
+            break;
+        }
+        // The test treats everything after the TOC as one frame, so the packet must be code 0
+        // (one frame, no framing bytes) and that frame must last the whole encoded duration
+        if ((packet[0] & 0x03U) != 0 || opus_packet_get_nb_frames(packet.data(), len) != 1 ||
+            opus_packet_get_samples_per_frame(packet.data(), SAMPLE_RATE) != config.frame_samples) {
+            std::printf("  FAIL: %s: packet %d is not one %d-sample code 0 frame (TOC 0x%02X)\n",
+                        config.name, p, config.frame_samples, packet[0]);
             ++g_failures;
             break;
         }
@@ -261,7 +275,7 @@ int main() {
         // Full-scale input and +6 dB of decoder gain, so the output goes past full scale
         {"Loud CELT (low delay, 96 kbit/s), 20 ms, +6 dB", OPUS_APPLICATION_RESTRICTED_LOWDELAY,
          96000, 960, 6 * 256, 3.6},
-        {"Loud SILK (VoIP, 24 kbit/s), 60 ms, +6 dB", OPUS_APPLICATION_VOIP, 24000, 2880, 6 * 256,
+        {"Loud SILK (VoIP, 12 kbit/s), 60 ms, +6 dB", OPUS_APPLICATION_VOIP, 12000, 2880, 6 * 256,
          3.6},
     };
     for (const Config& config : configs) {
