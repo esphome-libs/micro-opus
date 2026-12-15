@@ -476,9 +476,10 @@ bool decode_ogg(micro_opus::OggOpusDecoder& decoder, const std::vector<uint8_t>&
         const size_t len = stream.size() - pos;
         size_t consumed = 0;
         size_t samples = 0;
+        // At the end of the input this points one past the stream with len 0, which decode()
+        // accepts
         const micro_opus::OggOpusResult result =
-            decoder.decode(len > 0 ? stream.data() + pos : nullptr, len, out.data(), out.size(),
-                           consumed, samples);
+            decoder.decode(stream.data() + pos, len, out.data(), out.size(), consumed, samples);
         pos += consumed;
         if (result == micro_opus::OGG_OPUS_ALLOCATION_FAILED) {
             ++allocation_failures;
@@ -514,8 +515,8 @@ bool test_ogg_hold_failure(const PacketFixture& fixture) {
     }
 
     std::vector<int16_t> reference;
-    int reference_failures = 0;
     {
+        int reference_failures = 0;
         micro_opus::OggOpusDecoder decoder;
         if (!decode_ogg(decoder, stream, FRAME_BYTES * GROUP, reference, reference_failures) ||
             reference_failures != 0 || reference.empty()) {
