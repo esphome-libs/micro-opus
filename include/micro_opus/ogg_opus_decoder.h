@@ -127,10 +127,16 @@ enum OggOpusResult : int8_t {
  *       with an output buffer smaller than the packet: a copy of a packet whose
  *       frames don't all start in the buffer, or a holding buffer for a frame
  *       the space left can't take. If that happens on the call that reads the
- *       packet, before any of it is output, the packet is discarded. On a later
- *       call it stays pending and the next call retries; samples that call
- *       already wrote are returned as OGG_OPUS_OK, with the failure, if it
- *       persists, reported on the next call.
+ *       packet, before any of it is output, the packet is discarded. Once some
+ *       of it is output, a failure leaves the rest pending and the next call
+ *       retries; samples the failing call already wrote are returned as
+ *       OGG_OPUS_OK, with the failure, if it persists, reported on the next
+ *       call. Audio that is never output (end trimming, or the rest of a packet
+ *       rejected for its granule position) is still decoded to keep the decoder
+ *       history, and a failure to do so is retried the same way, the call that
+ *       finishes it going on to read input. After the stream's last packet there
+ *       is no later packet to need that history, so the rest is discarded
+ *       instead and the stream ends.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
