@@ -489,6 +489,7 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
         return map_packet_decoder_result(packet_result);
     }
+    packet_ends_stream_ = is_eos && is_last_on_page;
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
     if (window_result != OGG_OPUS_OK) {
@@ -644,11 +645,11 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, uint8_t* outp
     if (window_pos_ >= window_hi_) {
         OpusPacketResult packet_result = discard_pending(*packet_decoder_);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            // With a nonempty window, what is left past it is end trimming: the tail of the
-            // stream's last packet. Nothing follows it, so if dropping it fails, reset the packet
-            // decoder instead (its history has no later packet to serve) and keep what was
-            // written. A rejected packet (empty window) keeps its rest in flight to retry.
-            if (eos_seen_ && window_hi_ > 0) {
+            // If no packet follows this one (the last on the EOS page: a trimmed tail, or a
+            // rejected or fully trimmed last packet), reset the packet decoder instead, as its
+            // history has no later packet to serve, and keep what was written. Any other packet
+            // keeps its rest in flight to retry.
+            if (packet_ends_stream_) {
                 packet_decoder_->reset();
                 packet_in_flight_ = false;
                 samples_decoded = written / frame_bytes;
@@ -748,6 +749,7 @@ void OggOpusDecoder::reset() {
     first_audio_page_samples_ = -1;  // -1 = not yet on first audio page
     eos_seen_ = false;
     packet_in_flight_ = false;
+    packet_ends_stream_ = false;
     window_lo_ = 0;
     window_hi_ = 0;
     window_pos_ = 0;

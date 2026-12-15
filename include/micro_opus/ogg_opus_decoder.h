@@ -562,6 +562,9 @@ private:
     // A packet has output left to write; no input is read until it clears
     bool packet_in_flight_{false};
 
+    // The packet last read is the last of the stream (the last on the EOS page)
+    bool packet_ends_stream_{false};
+
     // The backend for the current stream is set up (decode() does it once the headers are parsed,
     // retrying until it succeeds). Separate from the backend pointers, which survive reset().
     bool backend_ready_{false};

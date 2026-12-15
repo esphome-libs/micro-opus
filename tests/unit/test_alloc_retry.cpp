@@ -612,6 +612,11 @@ bool test_ogg_hold_failure(const PacketFixture& fixture) {
                                make_ogg_of_packet(fixture, 0, {packet, 2 * packet - 2000}), 2,
                                false, 0);
 
+    // An EOS granule position equal to the previous page's trims the whole last packet: the
+    // window is empty from the start, and dropping the packet ends the stream cleanly too.
+    pass &= expect_ogg_matches("holding-buffer failure dropping a fully trimmed last packet",
+                               make_ogg_of_packet(fixture, 0, {packet, packet}), 2, false, 0);
+
     // A trim of exactly two frames: the window ends on a frame boundary, where the one-frame
     // buffer is full, so the tail is dropped as the call ends with nothing more to pull.
     pass &= expect_ogg_matches("holding-buffer failure dropping a frame-aligned trimmed tail",
