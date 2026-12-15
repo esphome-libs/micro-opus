@@ -217,18 +217,22 @@ void test_config(const Config& config) {
         check(decoded == frame_samples, "frame: decodes the TOC's frame duration");
 
         if (p == 4) {
-            // Room for less than the frame: both refuse, leaving the state as it was, so the
-            // frame then decodes normally
-            pair.decode(toc, toc_for_single, packet.data() + 1,
-                        static_cast<opus_int32>(packet.size() - 1), frame_samples - 120,
-                        "too-small output");
+            // Room for half the frame (at least 60 samples, so never 0, which would be a bad
+            // argument instead): both refuse with OPUS_BUFFER_TOO_SMALL, leaving the state as it
+            // was, which the frames after it check
+            check(pair.decode(toc, toc_for_single, packet.data() + 1,
+                              static_cast<opus_int32>(packet.size() - 1), frame_samples / 2,
+                              "too-small output") == OPUS_BUFFER_TOO_SMALL,
+                  "too-small output: OPUS_BUFFER_TOO_SMALL");
         }
         if (p == 6) {
             // A 0-byte and a 1-byte frame: concealment for the TOC's duration
-            pair.decode(toc, toc_for_single, packet.data() + 1, 0, MAX_FRAME_SAMPLES,
-                        "0-byte frame");
-            pair.decode(toc, toc_for_single, packet.data() + 1, 1, MAX_FRAME_SAMPLES,
-                        "1-byte frame");
+            check(pair.decode(toc, toc_for_single, packet.data() + 1, 0, MAX_FRAME_SAMPLES,
+                              "0-byte frame") == frame_samples,
+                  "0-byte frame: conceals the TOC's frame duration");
+            check(pair.decode(toc, toc_for_single, packet.data() + 1, 1, MAX_FRAME_SAMPLES,
+                              "1-byte frame") == frame_samples,
+                  "1-byte frame: conceals the TOC's frame duration");
         }
     }
     if (config.gain_q8 > 0) {
