@@ -70,7 +70,7 @@ enum OpusPacketResult : int8_t {
         -1,  // Output buffer can't hold one frame (num_channels() * 2 bytes)
     OPUS_PACKET_DECODER_ERROR_INPUT_INVALID = -2,  // Null/empty packet or invalid arguments
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
-        -3,                                       // Decoder state allocation failed (first use)
+        -3,  // An allocation failed (decoder state, packet copy or holding buffer); retryable
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
 };
 
@@ -376,7 +376,10 @@ public:
     ///       bytes per 20 ms frame at 48 kHz stereo) makes the decoder allocate a holding buffer
     ///       of one Opus frame, and a multi-frame packet whose frames don't all start in the
     ///       buffer is copied, for the later calls. Either allocation can fail with
-    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED.
+    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, before the call writes anything, and the
+    ///       call can be retried with no audio lost. On a packet's first decode() (or
+    ///       conceal_loss()) call nothing is left pending: pass the same packet (or span) again.
+    ///       On a later call the output stays pending: call again.
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;

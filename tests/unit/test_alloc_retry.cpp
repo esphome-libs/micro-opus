@@ -696,6 +696,47 @@ bool test_packet_decoder_allocations() {
                     ok ? "output kept pending, drain matches" : "FAILED");
         pass &= ok;
     }
+    {
+        // conceal_loss() of 50 ms works in units of 20, 20 and 10 ms. A buffer of 2.25 units takes
+        // the two full units, then needs the holding buffer for the short last one: failing it
+        // writes nothing and leaves nothing pending, and concealing the span again matches a
+        // decoder that never failed
+        constexpr size_t SPAN = static_cast<size_t>(FRAME_SIZE) * 5 / 2;
+        constexpr size_t SPAN_BYTES = SPAN * 2 * sizeof(int16_t);
+        std::vector<uint8_t> reference(SPAN_BYTES);
+        bool ok = true;
+        {
+            micro_opus::OpusPacketDecoder decoder(48000, 2);
+            size_t written = 0;
+            ok &= decode_first(decoder, fixture, whole);
+            ok &= decoder.conceal_loss(reference.data(), reference.size(), SPAN, written) ==
+                  micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+            ok &= written == SPAN_BYTES;
+        }
+
+        micro_opus::OpusPacketDecoder decoder(48000, 2);
+        ok &= decode_first(decoder, fixture, whole);
+        std::vector<uint8_t> out(FRAME_BYTES * 9 / 4);
+        size_t written = 123;
+        micro_opus::test_hooks::fail_decoder_allocations = 1;
+        ok &= decoder.conceal_loss(out.data(), out.size(), SPAN, written) ==
+              micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+        ok &= micro_opus::test_hooks::fail_decoder_allocations == 0;
+        micro_opus::test_hooks::fail_decoder_allocations = 0;
+        ok &= written == 0;
+        ok &= decoder.get_pending_bytes() == 0;
+
+        ok &= decoder.conceal_loss(out.data(), out.size(), SPAN, written) ==
+              micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        std::vector<uint8_t> got(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
+        ok &= drain(decoder, out.size(), got);
+        ok &= got == reference;
+        std::printf(
+            "OpusPacketDecoder holding-buffer failure on a short last concealment unit: %s\n",
+            ok ? "nothing lost, retry matches" : "FAILED");
+        pass &= ok;
+    }
+
     pass &= test_ogg_hold_failure(fixture);
     return pass;
 }
