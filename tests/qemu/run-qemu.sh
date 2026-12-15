@@ -58,6 +58,8 @@ while [ "${1:-}" != "" ]; do
             VARIANT="$1" ;;
         --pseudostack-size)
             shift; [ "$#" -ge 1 ] || { echo "--pseudostack-size requires a value" >&2; exit 2; }
+            # Empty would mean the default build, run under the requested size's name
+            [ -n "$1" ] || { echo "--pseudostack-size needs a number of bytes" >&2; exit 2; }
             STACK_SIZE="$1" ;;
         --no-build) BUILD=0 ;;
         --timeout)
