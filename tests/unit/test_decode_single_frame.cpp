@@ -634,6 +634,63 @@ void test_corrupt_split_frames(const std::vector<std::vector<uint8_t>>& packets)
     }
 }
 
+// A single 60 ms SILK frame in a code 3 packet with padding, as CBR encoders make, through
+// OpusPacketDecoder with buffers smaller than the frame: its parts span calls, so the packet is
+// copied (as a code 0 packet, without the padding). The output must match a whole-packet buffer.
+void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
+                              uint8_t out_channels) {
+    std::printf("Padded single-frame 60 ms SILK packets, %s output\n",
+                out_channels == 1 ? "mono" : "stereo");
+    std::vector<std::vector<uint8_t>> padded;
+    for (const std::vector<uint8_t>& packet : packets) {
+        const uint8_t toc = packet[0];
+        if ((toc & 3U) != 0 || opus_decode_single_frame_parts(toc) != 3) {
+            continue;
+        }
+        // Code 3: one frame (M = 1), padding flag set, 3000 bytes of padding (11 x 255, then 206)
+        std::vector<uint8_t> out = {static_cast<uint8_t>(toc | 3U), 0x41};
+        out.insert(out.end(), 11, 255);
+        out.push_back(206);
+        out.insert(out.end(), packet.begin() + 1, packet.end());
+        out.insert(out.end(), 3000, 0);
+        padded.push_back(out);
+    }
+    check(padded.size() >= 2, "padded: 60 ms SILK packets found");
+    const size_t frame_bytes = static_cast<size_t>(out_channels) * sizeof(int16_t);
+    auto run = [&](size_t buffer_bytes, std::vector<uint8_t>& pcm) {
+        micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, out_channels);
+        std::vector<uint8_t> out(buffer_bytes);
+        for (const std::vector<uint8_t>& packet : padded) {
+            size_t written = 0;
+            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written) !=
+                micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                return false;
+            }
+            pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
+            for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
+                if (guard > 1000 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
+                                        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                    return false;
+                }
+                pcm.insert(pcm.end(), out.begin(),
+                           out.begin() + static_cast<std::ptrdiff_t>(written));
+            }
+        }
+        return true;
+    };
+    std::vector<uint8_t> reference;
+    check(run(static_cast<size_t>(5760) * frame_bytes, reference) &&
+              reference.size() == padded.size() * 2880 * frame_bytes,
+          "padded: whole-packet buffer decodes 60 ms per packet");
+    const size_t buffer_samples[] = {480, 960, 1200};
+    for (const size_t samples : buffer_samples) {
+        std::vector<uint8_t> pcm;
+        char message[120];
+        std::snprintf(message, sizeof(message), "padded: %zu-sample buffer matches", samples);
+        check(run(samples * frame_bytes, pcm) && pcm == reference, message);
+    }
+}
+
 // opus_decode_single_frame_part() refuses calls out of order, leaving the decoder as it was
 void test_part_errors() {
     std::printf("Part API errors\n");
@@ -661,6 +718,10 @@ void test_part_errors() {
           "less than 20 ms of room: OPUS_BUFFER_TOO_SMALL");
     check(opus_decode_single_frame_part(dec, toc, frame, len, 1, pcm.data(), 960) == 960,
           "first part: 20 ms");
+    check(opus_decode_single_frame_part(dec, toc, frame, len, 1, pcm.data(), 960) == OPUS_BAD_ARG,
+          "a first part while a split frame is in progress: OPUS_BAD_ARG");
+    check(opus_decode_single_frame_part(dec, 0xFC, frame, len, 1, pcm.data(), 960) == OPUS_BAD_ARG,
+          "an unsplit frame while a split frame is in progress: OPUS_BAD_ARG");
     check(
         opus_decode_single_frame_part(dec, toc, frame, len - 1, 0, pcm.data(), 960) == OPUS_BAD_ARG,
         "a later part with another length: OPUS_BAD_ARG");
@@ -718,6 +779,8 @@ int main() {
     test_packet_decoder_parts(switches, 2);
     test_packet_decoder_parts(switches, 1);
     test_corrupt_split_frames(switches);
+    test_padded_single_frame(switches, 2);
+    test_padded_single_frame(switches, 1);
     test_part_errors();
     test_limits();
 

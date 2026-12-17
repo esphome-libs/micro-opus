@@ -238,12 +238,21 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     const size_t frames_this_call =
         usable / this->frame_out_bytes_ + ((usable % this->frame_out_bytes_ != 0) ? 1U : 0U);
     if (static_cast<size_t>(this->frame_count_) > frames_this_call) {
-        if (!ensure_buffer(this->packet_copy_, this->packet_copy_capacity_, input_len)) {
+        // A single frame is kept as a code 0 packet (at most 1276 bytes), dropping any code 3
+        // padding, which can be far larger than the frame
+        const size_t copy_len = (count == 1) ? 1U + static_cast<size_t>(frame_sizes[0]) : input_len;
+        if (!ensure_buffer(this->packet_copy_, this->packet_copy_capacity_, copy_len)) {
             this->frame_count_ = 0;
             this->packet_len_ = 0;
             return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
         }
-        std::memcpy(this->packet_copy_, input, input_len);
+        if (count == 1) {
+            this->packet_copy_[0] = static_cast<uint8_t>(toc & 0xFCU);
+            std::memcpy(this->packet_copy_ + 1, frames[0], static_cast<size_t>(frame_sizes[0]));
+        } else {
+            std::memcpy(this->packet_copy_, input, input_len);
+        }
+        this->packet_len_ = copy_len;
         packet = this->packet_copy_;
     }
 

@@ -382,9 +382,10 @@ public:
     ///       60 ms SILK frame. Whenever the space left in a call can't take the next unit, the
     ///       decoder allocates a holding buffer of one unit, at most 20 ms (3840 bytes at 48 kHz
     ///       stereo); only a buffer that holds a whole packet never needs it. A packet whose units
-    ///       don't all start in the buffer is also copied, for the later calls. Either allocation
-    ///       can fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and
-    ///       fails the stream (see OpusPacketResult).
+    ///       don't all start in the buffer is also copied, for the later calls (a single-frame
+    ///       packet without its padding, so at most 1276 bytes). Either allocation can fail with
+    ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and fails the
+    ///       stream (see OpusPacketResult).
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;

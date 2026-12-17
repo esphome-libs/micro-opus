@@ -1,17 +1,16 @@
 --- a/include/opus.h
 +++ b/include/opus.h
-@@ -543,7 +543,42 @@
-     opus_int16 *pcm,
+@@ -544,6 +544,43 @@
      int frame_size
  ) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(5);
-+
+
 +/** microOpus extension: the number of 20 ms parts opus_decode_single_frame_part() decodes a frame
 +  * with this TOC in: 2 or 3 for a 40 or 60 ms SILK frame, otherwise 1 (the whole frame).
 +  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
 +  * @returns 1, 2 or 3
 +  */
 +OPUS_EXPORT int opus_decode_single_frame_parts(unsigned char toc);
-
++
 +/** microOpus extension: as opus_decode_single_frame(), but a 40 or 60 ms SILK frame is decoded
 +  * 20 ms at a time, so \a pcm needs room for 20 ms only. Call once per part
 +  * (opus_decode_single_frame_parts()), in order, with \a first_part set on the first call. Every
@@ -19,7 +18,9 @@
 +  * decode may run on the decoder until the frame is done. The concatenated output and the decoder
 +  * state after the last part match opus_decode() on the code 0 packet, except that floating-point
 +  * builds soft-clip each part on its own. A frame that isn't split is decoded whole, as by
-+  * opus_decode_single_frame(), on its one (first) call. After an error the frame is abandoned.
++  * opus_decode_single_frame(), on its one (first) call. A first part while a split frame is in
++  * progress returns OPUS_BAD_ARG; OPUS_RESET_STATE abandons it. After an error the frame is
++  * abandoned.
 +  * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
 +  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
 +  * @param [in] frame <tt>char*</tt>: The frame's bytes, without TOC or length header
@@ -68,13 +69,10 @@
  };
 
  #if defined(ENABLE_HARDENING) || defined(ENABLE_ASSERTIONS)
-@@ -1024,11 +1040,385 @@
- # else
-       celt_float2int16(out, pcm, ret*st->channels, st->arch);
- # endif
-+   }
-+   RESTORE_STACK;
-+   return ret;
+@@ -1027,9 +1043,386 @@
+    }
+    RESTORE_STACK;
+    return ret;
 +}
 +#endif
 +
@@ -112,7 +110,7 @@
 +   (void)toc;
 +#endif
 +   return 1;
-+}
+ }
 +
 +#ifdef OPUS_SINGLE_FRAME_PARTS
 +
@@ -167,12 +165,12 @@
 +         x = MULT32_32_Q16(pcm[i],gain);
 +#else
 +         x = MULT16_32_P16(pcm[i],gain);
-+#endif
+ #endif
 +         pcm[i] = SATURATE(x, 32767);
 +      }
 +   }
 +}
-+
+
 +/* CELT setup that opus_decode_frame() runs after its SILK loop, before any CELT decode */
 +static int silk_part_celt_bands(OpusDecoder *st, CELTDecoder *celt_dec)
 +{
@@ -290,7 +288,7 @@
 +         smooth_fade(pcm_transition+st->channels*F2_5, pcm+st->channels*F2_5,
 +                     pcm+st->channels*F2_5, F2_5, st->channels, window, st->Fs);
 +      }
-    }
++   }
 +
 +   if (last)
 +   {
@@ -341,7 +339,7 @@
 +      silk_part_gain(st, pcm, F20);
 +   }
 +
-    RESTORE_STACK;
++   RESTORE_STACK;
 +   return F20;
 +}
 +
@@ -401,8 +399,8 @@
 +#else
 +   (void)soft_clip;
 +#endif
-    return ret;
- }
++   return ret;
++}
 +
 +#endif /* OPUS_SINGLE_FRAME_PARTS */
 +
@@ -410,6 +408,9 @@
 +      opus_int32 len, int first_part, opus_int16 *pcm, int frame_size)
 +{
 +#ifdef OPUS_SINGLE_FRAME_PARTS
++   /* A split frame in progress must be finished (or the decoder reset) before another frame */
++   if (first_part && st->part_active)
++      return OPUS_BAD_ARG;
 +   if (opus_decode_single_frame_parts(toc) > 1)
 +   {
 +# if defined(FIXED_POINT) && !defined(ENABLE_RES24)
@@ -445,12 +446,13 @@
 +      return ret;
 +# endif
 +   }
- #endif
++#endif
 +   /* A frame that isn't split: decode it whole */
 +   if (!first_part)
 +      return OPUS_BAD_ARG;
 +   return opus_decode_single_frame(st, toc, frame, len, pcm, frame_size);
 +}
-
++
  #if defined(FIXED_POINT) && defined(ENABLE_RES24)
  int opus_decode24(OpusDecoder *st, const unsigned char *data,
+       opus_int32 len, opus_int32 *pcm, int frame_size, int decode_fec)
