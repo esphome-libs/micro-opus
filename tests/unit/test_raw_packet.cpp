@@ -105,11 +105,13 @@ int main() {
     std::vector<int16_t> out(fmt.max_output_bytes() / sizeof(int16_t));
     for (const auto& packet : packets) {
         size_t bytes_written = 0;
+        size_t bytes_consumed = 0;
         auto result =
             decoder.decode(packet.data(), packet.size(), reinterpret_cast<uint8_t*>(out.data()),
-                           out.size() * sizeof(int16_t), bytes_written);
+                           out.size() * sizeof(int16_t), bytes_written, bytes_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "decode succeeds");
         check(bytes_written == FRAME_BYTES, "decode bytes_written == one 20 ms stereo frame");
+        check(bytes_consumed == packet.size(), "a packet that fits is consumed in one call");
     }
 
     // --- Recoverable OUTPUT_BUFFER_TOO_SMALL: below one frame, then grow and retry ---
@@ -118,18 +120,20 @@ int main() {
         check(one_frame == 2 * sizeof(int16_t), "min_output_bytes is one stereo frame");
 
         size_t bytes_written = 12345;
+        size_t bytes_consumed = 12345;
         std::vector<uint8_t> sub_frame(one_frame - 1);  // 3 bytes: less than one stereo frame
         auto result = decoder.decode(packets[0].data(), packets[0].size(), sub_frame.data(),
-                                     sub_frame.size(), bytes_written);
+                                     sub_frame.size(), bytes_written, bytes_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL,
               "buffer below one frame => OUTPUT_BUFFER_TOO_SMALL");
         check(bytes_written == 0, "failed decode clears bytes_written");
+        check(bytes_consumed == 0, "a retryable error consumes nothing");
         check(decoder.get_pending_bytes() == 0, "rejected call decodes nothing");
 
         // Retry with one frame: the rest of the packet stays pending
         std::vector<uint8_t> grown(one_frame);
         result = decoder.decode(packets[0].data(), packets[0].size(), grown.data(), grown.size(),
-                                bytes_written);
+                                bytes_written, bytes_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "retry with one frame succeeds");
         check(bytes_written == one_frame, "retry fills exactly one frame");
         check(decoder.get_required_output_bytes() == FRAME_BYTES,
@@ -137,10 +141,13 @@ int main() {
         check(decoder.get_pending_bytes() == FRAME_BYTES - one_frame,
               "the rest of the packet is pending");
 
-        // Drain one frame per call
+        // A single-frame packet is decoded whole into the holding buffer, so it is consumed at
+        // once; what is left needs no input. Drain one frame per call.
+        check(bytes_consumed == packets[0].size(), "single-frame packet consumed at once");
         size_t drained = bytes_written;
         while (decoder.get_pending_bytes() > 0) {
-            result = decoder.decode(nullptr, 0, grown.data(), grown.size(), bytes_written);
+            result = decoder.decode(nullptr, 0, grown.data(), grown.size(), bytes_written,
+                                    bytes_consumed);
             check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "pending call succeeds");
             if (bytes_written == 0) {
                 check(false, "pending call makes progress");
@@ -164,15 +171,18 @@ int main() {
     // --- Invalid arguments ---
     {
         size_t bytes_written = 7;
-        auto null_input = decoder.decode(nullptr, 10, reinterpret_cast<uint8_t*>(out.data()),
-                                         out.size() * sizeof(int16_t), bytes_written);
+        size_t bytes_consumed = 7;
+        auto null_input =
+            decoder.decode(nullptr, 10, reinterpret_cast<uint8_t*>(out.data()),
+                           out.size() * sizeof(int16_t), bytes_written, bytes_consumed);
         check(null_input == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
               "null input => INPUT_INVALID");
         check(bytes_written == 0, "invalid call clears bytes_written");
 
+        check(bytes_consumed == 0, "invalid call consumes nothing");
         auto empty_input =
             decoder.decode(packets[0].data(), 0, reinterpret_cast<uint8_t*>(out.data()),
-                           out.size() * sizeof(int16_t), bytes_written);
+                           out.size() * sizeof(int16_t), bytes_written, bytes_consumed);
         check(empty_input == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
               "empty input => INPUT_INVALID");
     }
@@ -183,9 +193,10 @@ int main() {
         check(decoder.get_required_output_bytes() == 0, "reset clears required_output_bytes");
         check(decoder.get_pcm_format().sample_rate() == SAMPLE_RATE, "reset preserves config");
         size_t bytes_written = 0;
+        size_t bytes_consumed = 0;
         auto result = decoder.decode(packets[0].data(), packets[0].size(),
                                      reinterpret_cast<uint8_t*>(out.data()),
-                                     out.size() * sizeof(int16_t), bytes_written);
+                                     out.size() * sizeof(int16_t), bytes_written, bytes_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "decode works after reset");
         check(bytes_written == FRAME_BYTES, "post-reset frame size");
     }

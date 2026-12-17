@@ -233,8 +233,13 @@ public:
      *
      * If a packet does not fit in the output buffer, the call writes as many whole frames as
      * fit and the rest stays pending. While get_pending_samples() is nonzero, decode() outputs
-     * more of that packet and consumes no input. After the last input, keep calling with
-     * input_len 0 until get_pending_samples() is 0, or the end of the stream is lost.
+     * more of that packet and reads no new packet. Its bytes are not copied: when they are in
+     * your input, they stay unconsumed (bytes_consumed stops at the packet's start) until the
+     * packet is decoded, so keep passing your unconsumed input, as after any call, and it is read
+     * from there. After the last input, keep calling, with what is left of the input (nullptr
+     * and input_len 0 once it is all consumed), until get_pending_samples() is 0, or the end of
+     * the stream is lost. A call that needs the packet's bytes and doesn't get them returns
+     * OGG_OPUS_INPUT_INVALID, consuming nothing.
      *
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
@@ -443,9 +448,10 @@ private:
                                      bool is_last_on_page);
 
     // Write the packet in flight within its visible range. first_piece_bytes is what the packet's
-    // first decode already wrote to the start of output (0 when resuming).
-    OggOpusResult emit_audio(size_t first_piece_bytes, uint8_t* output, size_t output_size,
-                             size_t& samples_decoded);
+    // first decode already wrote to the start of output (0 when resuming). packet is the packet's
+    // bytes while units of it are left to decode (flight_needs_packet_), else nullptr.
+    OggOpusResult emit_audio(size_t first_piece_bytes, const uint8_t* packet, size_t packet_len,
+                             uint8_t* output, size_t output_size, size_t& samples_decoded);
 
     // Set up the decoder backend for the parsed OpusHead. decode() calls it once the headers are
     // done and before it reads any audio, so a failure consumes no input and is retried.
@@ -492,6 +498,10 @@ private:
     std::unique_ptr<OpusPacketDecoder> packet_decoder_;
     OpusMSDecoder* opus_ms_decoder_{nullptr};  // Points into ms_state_ once initialized
 
+    // Bytes of the packet in flight when they are in the demuxer's buffer (see
+    // flight_needs_packet_)
+    const uint8_t* flight_packet_{nullptr};
+
     // Multistream decoder memory (OPUS_STATE heap preference), kept across reset() and grown only
     // for a stream with more streams or coupled streams than any before it
     void* ms_state_{nullptr};
@@ -518,6 +528,10 @@ private:
 
     // Bytes allocated at ms_state_
     size_t ms_state_capacity_{0};
+
+    // Length of the packet in flight, which the packet decoder needs passed again while units of
+    // it are left (flight_needs_packet_)
+    size_t flight_packet_len_{0};
 
     // Packet in flight, in samples per channel: visible range [window_lo_, window_hi_) and the
     // samples pulled from the Opus decoder so far
@@ -554,6 +568,12 @@ private:
 
     // A packet has output left to write; no input is read until it clears
     bool packet_in_flight_{false};
+
+    // Units of the packet in flight are left to decode, from its bytes: at flight_packet_ (the
+    // demuxer's buffer, untouched until the next packet is read) or, with flight_in_input_, at
+    // the start of the caller's input, left unconsumed until the packet no longer needs them
+    bool flight_needs_packet_{false};
+    bool flight_in_input_{false};
 
     // The backend for the current stream is set up (decode() does it once the headers are parsed,
     // retrying until it succeeds). Separate from the backend pointers, which survive reset().

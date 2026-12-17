@@ -24,9 +24,8 @@
 // outright (an unsupported sample rate) must instead fail as OGG_OPUS_INPUT_INVALID, so a retrying
 // caller can't spin.
 //
-// OpusPacketDecoder's packet copy (a multi-frame packet whose later frames outlive the call) is
-// checked the same way: a failed copy writes nothing and leaves nothing pending, and the retry
-// decodes the packet as a decoder that never failed would.
+// OpusPacketDecoder keeps no copy of a packet decoded across calls (the caller passes it again), so
+// such a packet allocates nothing once the decoder state and holding buffer exist.
 
 #include "micro_opus/ogg_opus_decoder.h"
 #include "micro_opus/opus_packet_decoder.h"
@@ -320,11 +319,10 @@ std::vector<int16_t> reference_decode(const Layout& layout, const std::vector<ui
     return run.pcm;
 }
 
-// OpusPacketDecoder: a failed packet-copy allocation (a multi-frame packet whose later frames
-// outlive the call) writes nothing and leaves nothing pending, and decoding the same packet again
-// succeeds with the PCM of a decoder that never failed. The copy is the only allocation on this
-// path: the decoder state exists already and a one-frame buffer never uses the holding buffer.
-bool test_packet_copy_failure() {
+// OpusPacketDecoder: a multi-frame packet decoded across calls, passed again each call, allocates
+// nothing: the decoder state exists already, a one-frame buffer never uses the holding buffer, and
+// the packet is never copied. The output matches a decoder with a whole-packet buffer.
+bool test_split_packet_allocates_nothing() {
     constexpr int GROUP = 6;
     constexpr size_t FRAME_BYTES = static_cast<size_t>(FRAME_SIZE) * 2 * sizeof(int16_t);
 
@@ -382,85 +380,90 @@ bool test_packet_copy_failure() {
     {
         micro_opus::OpusPacketDecoder decoder(48000, 2);
         size_t written = 0;
-        if (decoder.decode(first.data(), first.size(), reference.data(), reference.size(),
-                           written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        size_t consumed = 0;
+        if (decoder.decode(first.data(), first.size(), reference.data(), reference.size(), written,
+                           consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
             decoder.decode(packet.data(), packet.size(), reference.data(), reference.size(),
-                           written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+                           written, consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
             written != reference.size()) {
             std::printf("ERROR: reference decode of the 6-frame packet failed\n");
             return false;
         }
     }
 
+    // Decode the packet through `buffer`, passing it again until it is consumed and its output
+    // is done; returns false on an error
+    auto decode_split = [&packet](micro_opus::OpusPacketDecoder& dec, std::vector<uint8_t>& buffer,
+                                  std::vector<uint8_t>& got) {
+        size_t consumed = 0;
+        for (int guard = 0; guard < 64; ++guard) {
+            size_t written = 0;
+            size_t now_consumed = 0;
+            const bool need = consumed == 0;
+            if (dec.decode(need ? packet.data() : nullptr, need ? packet.size() : 0, buffer.data(),
+                           buffer.size(), written,
+                           now_consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                return false;
+            }
+            consumed += now_consumed;
+            got.insert(got.end(), buffer.begin(),
+                       buffer.begin() + static_cast<std::ptrdiff_t>(written));
+            if (consumed > 0 && dec.get_pending_bytes() == 0) {
+                return consumed == packet.size();
+            }
+        }
+        return false;
+    };
+
     micro_opus::OpusPacketDecoder decoder(48000, 2);
     std::vector<uint8_t> out(FRAME_BYTES);
     size_t written = 0;
-    if (decoder.decode(first.data(), first.size(), out.data(), out.size(), written) !=
+    size_t consumed = 0;
+    if (decoder.decode(first.data(), first.size(), out.data(), out.size(), written, consumed) !=
         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
         std::printf("ERROR: first packet decode failed\n");
         return false;
     }
 
-    bool ok = true;
+    // Any allocation now fails the decode
     micro_opus::test_hooks::fail_decoder_allocations = 1;
-    written = 123;
-    const auto failed =
-        decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
-    const int injections_left = micro_opus::test_hooks::fail_decoder_allocations;
-    micro_opus::test_hooks::fail_decoder_allocations = 0;
-    ok &= failed == micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
-    ok &= written == 0;
-    ok &= decoder.get_pending_bytes() == 0;
-    ok &= injections_left == 0;
-
     std::vector<uint8_t> got;
-    const auto retried =
-        decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
-    ok &= retried == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-    got.insert(got.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
-    for (int guard = 0; ok && decoder.get_pending_bytes() > 0 && guard < GROUP * 2; ++guard) {
-        ok &= decoder.decode(nullptr, 0, out.data(), out.size(), written) ==
-              micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-        got.insert(got.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
-    }
+    bool ok = decode_split(decoder, out, got);
+    // Still armed: nothing allocated (decode() would have consumed it; cppcheck can't see that)
+    // cppcheck-suppress knownConditionTrueFalse
+    ok &= micro_opus::test_hooks::fail_decoder_allocations == 1;
+    micro_opus::test_hooks::fail_decoder_allocations = 0;
     ok &= got == reference;
+    std::printf("OpusPacketDecoder packet decoded one frame per call: %s\n",
+                ok ? "no allocation, matches" : "FAILED");
 
-    std::printf("OpusPacketDecoder packet-copy allocation failure: %s\n",
-                ok ? "nothing lost, retry matches" : "FAILED");
-
-    // A packet whose frames all start in the first call is not copied. With the holding buffer
-    // already grown by the single-frame packet (decoded through a half-frame buffer), decoding the
-    // packet into 5.5 frames, the last one through the holding buffer, allocates nothing.
-    bool no_copy = true;
+    // With the holding buffer already grown by the single-frame packet (decoded through a
+    // half-frame buffer), decoding the packet into 5.5 frames, the last one through the holding
+    // buffer, allocates nothing either.
+    bool no_alloc = true;
     {
         micro_opus::OpusPacketDecoder warm(48000, 2);
         std::vector<uint8_t> half(FRAME_BYTES / 2);
-        no_copy &= warm.decode(first.data(), first.size(), half.data(), half.size(), written) ==
-                   micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-        for (int guard = 0; no_copy && warm.get_pending_bytes() > 0 && guard < 10; ++guard) {
-            no_copy &= warm.decode(nullptr, 0, half.data(), half.size(), written) ==
-                       micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        no_alloc &= warm.decode(first.data(), first.size(), half.data(), half.size(), written,
+                                consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        for (int guard = 0; no_alloc && warm.get_pending_bytes() > 0 && guard < 10; ++guard) {
+            no_alloc &= warm.decode(nullptr, 0, half.data(), half.size(), written, consumed) ==
+                        micro_opus::OPUS_PACKET_DECODER_SUCCESS;
         }
 
         std::vector<uint8_t> most(FRAME_BYTES * 11 / 2);
         micro_opus::test_hooks::fail_decoder_allocations = 1;
-        no_copy &= warm.decode(packet.data(), packet.size(), most.data(), most.size(), written) ==
-                   micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-        std::vector<uint8_t> decoded(most.begin(),
-                                     most.begin() + static_cast<std::ptrdiff_t>(written));
-        for (int guard = 0; no_copy && warm.get_pending_bytes() > 0 && guard < 10; ++guard) {
-            no_copy &= warm.decode(nullptr, 0, most.data(), most.size(), written) ==
-                       micro_opus::OPUS_PACKET_DECODER_SUCCESS;
-            decoded.insert(decoded.end(), most.begin(),
-                           most.begin() + static_cast<std::ptrdiff_t>(written));
-        }
-        no_copy &= micro_opus::test_hooks::fail_decoder_allocations == 1;
+        std::vector<uint8_t> decoded;
+        no_alloc &= decode_split(warm, most, decoded);
+        // Still armed: nothing allocated (as above)
+        // cppcheck-suppress knownConditionTrueFalse
+        no_alloc &= micro_opus::test_hooks::fail_decoder_allocations == 1;
         micro_opus::test_hooks::fail_decoder_allocations = 0;
-        no_copy &= decoded == reference;
+        no_alloc &= decoded == reference;
     }
-    std::printf("OpusPacketDecoder packet whose frames all start in the first call: %s\n",
-                no_copy ? "no allocation" : "FAILED");
-    return ok && no_copy;
+    std::printf("OpusPacketDecoder packet through 5.5 frames and the holding buffer: %s\n",
+                no_alloc ? "no allocation, matches" : "FAILED");
+    return ok && no_alloc;
 }
 
 }  // namespace
@@ -536,7 +539,7 @@ int main() {
         micro_opus::OggOpusDecoder decoder(false, 44100);
         pass &= expect_rejected("Unsupported sample rate", decoder, stream, ch3);
     }
-    pass &= test_packet_copy_failure();
+    pass &= test_split_packet_allocates_nothing();
 
     if (!pass) {
         std::printf("\nFAIL\n");

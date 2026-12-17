@@ -559,14 +559,17 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
         std::vector<uint8_t> out(buffer_bytes);
         for (const std::vector<uint8_t>& packet : packets) {
             size_t written = 0;
-            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written) !=
-                micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+            size_t consumed = 0;
+            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written,
+                               consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
-                if (guard > 10000 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
-                                         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                // The same packet again (ignored once only held output is left)
+                if (guard > 10000 ||
+                    decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written,
+                                   consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                     return false;
                 }
                 pcm.insert(pcm.end(), out.begin(),
@@ -669,14 +672,17 @@ void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
         std::vector<uint8_t> out(buffer_bytes);
         for (const std::vector<uint8_t>& packet : padded) {
             size_t written = 0;
-            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written) !=
-                micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+            size_t consumed = 0;
+            if (decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written,
+                               consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
-                if (guard > 1000 || decoder.decode(nullptr, 0, out.data(), out.size(), written) !=
-                                        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                // The same packet again (ignored once only held output is left)
+                if (guard > 1000 ||
+                    decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written,
+                                   consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                     return false;
                 }
                 pcm.insert(pcm.end(), out.begin(),
