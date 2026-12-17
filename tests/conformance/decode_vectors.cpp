@@ -128,14 +128,16 @@ int main(int argc, char** argv) {
             break;
         }
 
-        // With --output-bytes a packet may take several calls
-        bool first_call = true;
+        // With --output-bytes a packet may take several calls, each passing it again until it is
+        // consumed; output still pending after that needs no input
+        bool consumed = false;
         for (;;) {
             size_t bytes_written = 0;
+            size_t bytes_consumed = 0;
             const auto result =
-                decoder.decode(first_call ? packet.data() : nullptr, first_call ? packet.size() : 0,
-                               out.data(), out.size(), bytes_written);
-            first_call = false;
+                decoder.decode(consumed ? nullptr : packet.data(), consumed ? 0 : packet.size(),
+                               out.data(), out.size(), bytes_written, bytes_consumed);
+            consumed = consumed || bytes_consumed > 0;
             if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 std::fprintf(stderr, "Decode failed on packet %zu: %d\n", packets, result);
                 rc = 1;
@@ -147,7 +149,7 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
-            if (decoder.get_pending_bytes() == 0) {
+            if (consumed && decoder.get_pending_bytes() == 0) {
                 break;
             }
             if (bytes_written == 0) {

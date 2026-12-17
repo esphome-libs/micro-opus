@@ -247,13 +247,14 @@ struct WrapCtx {
     size_t out_bytes;
     size_t plc_samples;  // > 0: conceal_loss() instead of decode()
     size_t written;
+    size_t consumed;
 };
 int wrap_fn(void* p) {
     auto* c = static_cast<WrapCtx*>(p);
     if (c->plc_samples > 0) {
         return c->dec->conceal_loss(c->out, c->out_bytes, c->plc_samples, c->written);
     }
-    return c->dec->decode(c->data, c->len, c->out, c->out_bytes, c->written);
+    return c->dec->decode(c->data, c->len, c->out, c->out_bytes, c->written, c->consumed);
 }
 
 // One run's bookkeeping
@@ -377,9 +378,9 @@ void run_encode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
 // any output that did not fit. Returns false when the run must stop.
 bool wrap_decode(micro_opus::OpusPacketDecoder* dec, const uint8_t* data, size_t len,
                  size_t plc_samples, size_t out_bytes, Scratch* s, Run& run) {
-    WrapCtx w = {dec, data, len, reinterpret_cast<uint8_t*>(s->out), out_bytes, plc_samples, 0};
-    // While output is pending, decode() ignores its input but still wants a non-null pointer
-    const uint8_t* any = s->pkt[0];
+    WrapCtx w = {dec, data, len, reinterpret_cast<uint8_t*>(s->out), out_bytes, plc_samples, 0, 0};
+    // Each call passes the same packet until its output is done (decode() ignores it once only
+    // output is left); concealment's pending output needs no input (data is nullptr)
     do {
         int ret = 0;
         if (!run.call(wrap_fn, &w, &ret)) {
@@ -390,8 +391,6 @@ bool wrap_decode(micro_opus::OpusPacketDecoder* dec, const uint8_t* data, size_t
             return false;
         }
         w.plc_samples = 0;
-        w.data = any;
-        w.len = 1;
     } while (dec->get_pending_bytes() > 0);
     return true;
 }

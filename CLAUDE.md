@@ -63,10 +63,12 @@ cmake -DENABLE_SANITIZERS=ON .. && make
    time with `opus_decode_single_frame()` (added by `opus_decode_single_frame.patch`), which takes
    the packet's TOC apart from the frame bytes, so the input is never written. A 40 or 60 ms SILK
    frame is split further into 20 ms parts with `opus_decode_single_frame_part()`
-   (`opus_decode_single_frame_part.patch`), so the holding buffer never exceeds 20 ms. The packet
-   is copied only when units are left for later calls. Floating-point builds with a pseudostack below 69632,
-   or in alloca mode, always take this path, even when the packet fits
-   (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
+   (`opus_decode_single_frame_part.patch`), so the holding buffer never exceeds 20 ms. Packets are
+   never copied: `OpusPacketDecoder` callers pass the same packet again until `bytes_consumed` is
+   nonzero, and `OggOpusDecoder` leaves a packet in flight unconsumed in the caller's input (or
+   reads it from the demuxer's buffer, untouched until the next packet). Floating-point builds
+   with a pseudostack below 69632, or in alloca mode, always take this path, even when the packet
+   fits (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
 
 ## Configuration (Kconfig)
 

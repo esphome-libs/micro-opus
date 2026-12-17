@@ -198,18 +198,21 @@ bool decode_packets(const std::vector<Bytes>& packets, uint8_t channels, size_t 
         pcm.insert(pcm.end(), buffer.begin(),
                    buffer.begin() + static_cast<std::ptrdiff_t>(bytes / sizeof(int16_t)));
     };
+    // A packet that doesn't fit is passed again until its output is done (with concealment
+    // pending, decode() ignores its input)
     for (size_t p = 0; p < packets.size(); ++p) {
         size_t written = 0;
-        OpusPacketResult result =
-            decoder.decode(packets[p].data(), packets[p].size(), out, buffer_bytes, written);
+        size_t consumed = 0;
+        OpusPacketResult result = decoder.decode(packets[p].data(), packets[p].size(), out,
+                                                 buffer_bytes, written, consumed);
         if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
             std::printf("  decode() returned %d at packet %zu\n", static_cast<int>(result), p);
             return false;
         }
         append(written);
         for (size_t calls = 0; decoder.get_pending_bytes() > 0 && calls < MAX_CALLS; ++calls) {
-            result =
-                decoder.decode(packets[p].data(), packets[p].size(), out, buffer_bytes, written);
+            result = decoder.decode(packets[p].data(), packets[p].size(), out, buffer_bytes,
+                                    written, consumed);
             if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
@@ -224,7 +227,7 @@ bool decode_packets(const std::vector<Bytes>& packets, uint8_t channels, size_t 
             append(written);
             for (size_t calls = 0; decoder.get_pending_bytes() > 0 && calls < MAX_CALLS; ++calls) {
                 result = decoder.decode(packets[p].data(), packets[p].size(), out, buffer_bytes,
-                                        written);
+                                        written, consumed);
                 if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                     return false;
                 }

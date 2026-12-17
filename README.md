@@ -164,8 +164,9 @@ while (have_input_data || decoder.get_pending_samples() > 0) {
         bytes_consumed, samples_decoded
     );
 
-    // Stop on any error: some (an invalid or rejected stream, a too-small output buffer) consume
-    // no input, so retrying the same call would repeat forever
+    // Stop on any error: some (an invalid or rejected stream, a too-small output buffer, or a
+    // packet in flight missing from the input) consume no input, so retrying the same call would
+    // repeat forever
     if (result != micro_opus::OGG_OPUS_OK) {
         // Handle the error
         break;
@@ -190,9 +191,14 @@ See the [decode benchmark example](examples/decode_benchmark) for a complete wor
 
 ### Small Output Buffers
 
-Both decoders accept an output buffer smaller than a packet, down to one frame (`channels * 2` bytes). If a packet does not fit, `decode()` fills the buffer and keeps the rest pending; the following calls output more of it without consuming input. Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacketDecoder`) is 0, including after your input runs out, or the end of the stream is lost.
+Both decoders accept an output buffer smaller than a packet, down to one frame (`channels * 2` bytes). If a packet does not fit, `decode()` fills the buffer and keeps the rest pending, and the following calls output more of it. Neither decoder copies the packet, so its bytes must still be there on those calls:
 
-A buffer that holds a whole packet costs nothing extra. That holds in floating-point builds with a pseudostack below 69,632 bytes or in alloca mode too, which decode one Opus frame at a time (see [Pseudostack Sizing](#pseudostack-sizing)), reading every frame straight from the input. Otherwise the decoder works in units of at most 20 ms: an Opus frame of 20 ms or less, or a 20 ms part of a 40 or 60 ms SILK frame (decoded 20 ms at a time by `opus_decode_single_frame_part()`, from `patches/diffs/opus_decode_single_frame_part.patch`). Whenever the space left in a call can't take the next unit, the decoder allocates a holding buffer of one unit for it, at most 20 ms (3,840 bytes at 48 kHz stereo). Unit durations vary by packet (2.5 to 20 ms), so only a buffer that holds a whole packet never needs it. A packet is also copied when some of its units don't start in the first call, since later calls get no input; a single-frame packet is copied without any padding, so at most 1,276 bytes. With `OggOpusDecoder`, a buffer smaller than a packet can need the holding buffer even when it fits every frame: pre-skip at the start of a stream leaves part of a frame's room, and the audio that end trimming hides (or the rest of a rejected packet) is decoded and dropped through a small scratch buffer. A buffer that holds a whole packet avoids both.
+- `OggOpusDecoder`: pass all of your unconsumed input on every call, as always. A packet in flight that was read straight from your input stays unconsumed (`bytes_consumed` stops at its start) until it is fully decoded, so the next calls get it again. Passing at least what you passed before, less `bytes_consumed`, always does; a prefix shorter than the packet doesn't. A call that needs those bytes and doesn't get them (too few, or another TOC byte at the start) returns `OGG_OPUS_INPUT_INVALID` without consuming anything, and the packet stays in flight. Only the length and the TOC byte are checked.
+- `OpusPacketDecoder`: pass the same packet again until `bytes_consumed` is nonzero. It may move between calls, but its bytes must not change. Output still pending after that (the last unit, held) needs no input.
+
+Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacketDecoder`) is 0, including after your input runs out, or the end of the stream is lost. Once nothing of a packet is left to decode, `nullptr` with an input length of 0 drains the rest.
+
+A buffer that holds a whole packet costs nothing extra. That holds in floating-point builds with a pseudostack below 69,632 bytes or in alloca mode too, which decode one Opus frame at a time (see [Pseudostack Sizing](#pseudostack-sizing)), reading every frame straight from the input. Otherwise the decoder works in units of at most 20 ms: an Opus frame of 20 ms or less, or a 20 ms part of a 40 or 60 ms SILK frame (decoded 20 ms at a time by `opus_decode_single_frame_part()`, from `patches/diffs/opus_decode_single_frame_part.patch`). Whenever the space left in a call can't take the next unit, the decoder allocates a holding buffer of one unit for it, at most 20 ms (3,840 bytes at 48 kHz stereo). Unit durations vary by packet (2.5 to 20 ms), so only a buffer that holds a whole packet never needs it. Units left for later calls are decoded from the packet you pass again, never from a copy. With `OggOpusDecoder`, a buffer smaller than a packet can need the holding buffer even when it fits every frame: pre-skip at the start of a stream leaves part of a frame's room, and the audio that end trimming hides (or the rest of a rejected packet) is decoded and dropped through a small scratch buffer. A buffer that holds a whole packet avoids both.
 
 Multistream streams (more than two channels, or any channel mapping family other than 0) still need a buffer of `get_required_output_buffer_size()` bytes. In floating-point builds, a packet decoded one unit at a time is soft-clipped per unit (each Opus frame, or each 20 ms part of a 40 or 60 ms SILK frame), so audio exceeding full scale can differ from a whole-packet decode.
 
@@ -205,7 +211,7 @@ Multistream streams (more than two channels, or any channel mapping family other
 | Pseudostack | 57,344 bytes (fixed-point) / 120,000 (floating-point) per thread by default | Working memory during encode/decode; see [Pseudostack Sizing](#pseudostack-sizing) |
 | Encoder/decoder state | ~15-50KB per instance | Plus shared tables |
 | Task stack | ~4KB beyond the task's own use | ~20KB for a floating-point encoder that uses SILK or hybrid mode |
-| Pending output | Up to 20 ms of audio + one packet | The unit (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame) when the space left in the output buffer can't hold the next one; the packet when some of its units are left for later calls (see [Small Output Buffers](#small-output-buffers)) |
+| Pending output | Up to 20 ms of audio | The unit (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame) when the space left in the output buffer can't hold the next one. Packets are never copied: the rest of a packet is decoded from the input you pass again (see [Small Output Buffers](#small-output-buffers)) |
 
 Both decoders allocate on first use and keep their memory until destroyed. `reset()` reuses it for the next stream, even one with a different channel count or layout, so decoding another stream of the same kind allocates nothing; memory grows only when a stream needs more than any before it, and then stays at that size (a stream with many multistream channels keeps its larger state after `reset()`). Destroy the decoder to free it.
 

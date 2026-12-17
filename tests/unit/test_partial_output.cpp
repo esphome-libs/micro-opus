@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -239,7 +240,7 @@ bool same_pcm(const std::vector<int16_t>& a, const std::vector<int16_t>& b, cons
 
 // From one stereo frame (4 bytes) up, including non-whole-frame sizes and sizes around one 20 ms
 // Opus frame (3840 bytes). 9600 (2.5 frames) starts every frame of a 3-frame packet in the first
-// call, so the last frame goes to the holding buffer and the packet is never copied.
+// call, so the last frame goes to the holding buffer and the packet is consumed in that call.
 const size_t BUFFER_SIZES[] = {4, 6, 8, 44, 100, 1000, 3836, 3840, 3844, 7680, 9600, 11524};
 
 void test_stream(const char* name, int group, uint64_t end_trim) {
@@ -300,8 +301,9 @@ void test_raw_packets(int group) {
         std::vector<uint8_t> out(packet_bytes);
         for (const std::vector<uint8_t>& packet : packets) {
             size_t written = 0;
-            auto result =
-                decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
+            size_t packet_consumed = 0;
+            auto result = decoder.decode(packet.data(), packet.size(), out.data(), out.size(),
+                                         written, packet_consumed);
             check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
                   "whole-packet decode succeeds");
             check(written == packet_bytes, "whole-packet decode fills the packet");
@@ -316,8 +318,9 @@ void test_raw_packets(int group) {
         std::vector<int16_t> pcm;
         for (const std::vector<uint8_t>& packet : packets) {
             size_t written = 0;
-            auto result =
-                decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written);
+            size_t packet_consumed = 0;
+            auto result = decoder.decode(packet.data(), packet.size(), out.data(), out.size(),
+                                         written, packet_consumed);
             if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 check(false, "partial decode succeeds");
                 break;
@@ -329,7 +332,9 @@ void test_raw_packets(int group) {
                     check(false, "draining terminates");
                     break;
                 }
-                result = decoder.decode(nullptr, 0, out.data(), out.size(), written);
+                // The same packet again, until its output is done
+                result = decoder.decode(packet.data(), packet.size(), out.data(), out.size(),
+                                        written, packet_consumed);
                 if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written == 0) {
                     check(false, "pending decode makes progress");
                     break;
@@ -358,8 +363,9 @@ void test_conceal_partial() {
         micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
         std::vector<uint8_t> out(frame_bytes);
         size_t written = 0;
-        auto result =
-            decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written);
+        size_t packet_consumed = 0;
+        auto result = decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(),
+                                     written, packet_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "priming decode succeeds");
         result = decoder.conceal_loss(out.data(), out.size(), FRAME_SAMPLES, written);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "whole-buffer conceal succeeds");
@@ -371,8 +377,9 @@ void test_conceal_partial() {
     micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
     std::vector<uint8_t> big(frame_bytes);
     size_t written = 0;
-    auto result =
-        decoder.decode(frames[0].data(), frames[0].size(), big.data(), big.size(), written);
+    size_t packet_consumed = 0;
+    auto result = decoder.decode(frames[0].data(), frames[0].size(), big.data(), big.size(),
+                                 written, packet_consumed);
     check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "priming decode succeeds");
 
     std::vector<uint8_t> out(100);
@@ -386,7 +393,7 @@ void test_conceal_partial() {
             check(false, "conceal draining terminates");
             break;
         }
-        result = decoder.decode(nullptr, 0, out.data(), out.size(), written);
+        result = decoder.decode(nullptr, 0, out.data(), out.size(), written, packet_consumed);
         if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written == 0) {
             check(false, "pending conceal output makes progress");
             break;
@@ -397,7 +404,8 @@ void test_conceal_partial() {
 
     // conceal_loss() is refused while output is pending
     micro_opus::OpusPacketDecoder busy(SAMPLE_RATE, CHANNELS);
-    result = busy.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written);
+    result = busy.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written,
+                         packet_consumed);
     check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "partial decode succeeds");
     check(busy.get_pending_bytes() > 0, "partial decode leaves output pending");
     result = busy.conceal_loss(out.data(), out.size(), FRAME_SAMPLES, written);
@@ -515,11 +523,13 @@ void test_conceal_chunked() {
             std::vector<int16_t> pcm;
             for (int p : {0, 1, -1, 3}) {
                 size_t written = 0;
-                auto result = (p < 0) ? decoder.conceal_loss(out.data(), out.size(),
-                                                             static_cast<size_t>(s.span), written)
-                                      : decoder.decode(packets[static_cast<size_t>(p)].data(),
-                                                       packets[static_cast<size_t>(p)].size(),
-                                                       out.data(), out.size(), written);
+                size_t packet_consumed = 0;
+                auto result =
+                    (p < 0) ? decoder.conceal_loss(out.data(), out.size(),
+                                                   static_cast<size_t>(s.span), written)
+                            : decoder.decode(packets[static_cast<size_t>(p)].data(),
+                                             packets[static_cast<size_t>(p)].size(), out.data(),
+                                             out.size(), written, packet_consumed);
                 check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "wrapper call succeeds");
                 if (p < 0) {
                     check(written + decoder.get_pending_bytes() ==
@@ -530,7 +540,12 @@ void test_conceal_chunked() {
                 size_t guard = 0;
                 while (decoder.get_pending_bytes() > 0 && ++guard < MAX_ITERATIONS) {
                     const size_t before = decoder.get_pending_bytes();
-                    result = decoder.decode(nullptr, 0, out.data(), out.size(), written);
+                    // The packet again (ignored once only output is left, as for concealment)
+                    const uint8_t* again =
+                        (p < 0) ? nullptr : packets[static_cast<size_t>(p)].data();
+                    const size_t again_len = (p < 0) ? 0 : packets[static_cast<size_t>(p)].size();
+                    result = decoder.decode(again, again_len, out.data(), out.size(), written,
+                                            packet_consumed);
                     if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written == 0) {
                         check(false, "pending output makes progress");
                         break;
@@ -554,8 +569,9 @@ void test_conceal_chunked() {
     micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
     std::vector<uint8_t> out(static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t) * 4);
     size_t written = 0;
-    auto result =
-        decoder.decode(packets[0].data(), packets[0].size(), out.data(), out.size(), written);
+    size_t packet_consumed = 0;
+    auto result = decoder.decode(packets[0].data(), packets[0].size(), out.data(), out.size(),
+                                 written, packet_consumed);
     check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "priming decode succeeds");
     result = decoder.conceal_loss(out.data(), out.size(), 2000, written);
     check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
@@ -573,6 +589,309 @@ void test_conceal_chunked() {
           "refused huge conceal_loss outputs nothing and leaves nothing pending");
 }
 
+// OpusPacketDecoder keeps no copy: a packet whose output doesn't fit is passed again until it is
+// consumed. It may move between calls; a different packet, or none, is refused without touching
+// the packet in flight, and the output still matches a whole-packet buffer.
+void test_packet_passed_again() {
+    std::printf("OpusPacketDecoder: a packet passed again until it is consumed\n");
+    std::vector<std::vector<uint8_t>> packets = group_frames(encode_frames(6), 3);
+    if (packets.size() < 2) {
+        check(false, "packets built");
+        return;
+    }
+    const std::vector<uint8_t>& packet = packets[1];
+    const size_t frame_bytes = static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t);
+
+    std::vector<int16_t> reference;
+    {
+        micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
+        std::vector<uint8_t> out(frame_bytes * 3);
+        size_t written = 0;
+        size_t consumed = 0;
+        for (const std::vector<uint8_t>& p : packets) {
+            check(decoder.decode(p.data(), p.size(), out.data(), out.size(), written, consumed) ==
+                          micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+                      consumed == p.size(),
+                  "whole-buffer decode consumes each packet");
+            append_pcm(reference, out, written);
+        }
+    }
+
+    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
+    std::vector<uint8_t> out(frame_bytes);  // One 20 ms frame per call
+    std::vector<int16_t> pcm;
+    size_t written = 0;
+    size_t consumed = 0;
+    check(decoder.decode(packets[0].data(), packets[0].size(), out.data(), out.size(), written,
+                         consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0,
+          "a packet that doesn't fit is not consumed");
+    append_pcm(pcm, out, written);
+    for (int guard = 0; consumed == 0 && guard < 10; ++guard) {
+        check(decoder.decode(packets[0].data(), packets[0].size(), out.data(), out.size(), written,
+                             consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
+              "the same packet again succeeds");
+        append_pcm(pcm, out, written);
+    }
+    check(consumed == packets[0].size(), "the packet is consumed with its last frame");
+
+    // The second packet, one frame in, then refused substitutes
+    check(decoder.decode(packet.data(), packet.size(), out.data(), out.size(), written, consumed) ==
+                  micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0,
+          "second packet: first frame");
+    append_pcm(pcm, out, written);
+    const size_t pending = decoder.get_pending_bytes();
+    written = 99;
+    check(decoder.conceal_loss(out.data(), out.size(), FRAME_SAMPLES, written) ==
+                  micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID &&
+              written == 0,
+          "conceal_loss while units of a packet are left => INPUT_INVALID");
+    std::vector<uint8_t> shorter(packet.begin(), packet.end() - 1);
+    std::vector<uint8_t> other_toc = packet;
+    other_toc[0] = static_cast<uint8_t>(other_toc[0] ^ 0x04U);  // Stereo flag flipped
+    written = 99;
+    consumed = 99;
+    check(decoder.decode(nullptr, 0, out.data(), out.size(), written, consumed) ==
+                  micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID &&
+              written == 0 && consumed == 0,
+          "no packet while units are left => INPUT_INVALID, nothing written or consumed");
+    written = 99;
+    consumed = 99;
+    check(decoder.decode(shorter.data(), shorter.size(), out.data(), out.size(), written,
+                         consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID &&
+              written == 0 && consumed == 0,
+          "a packet of another length => INPUT_INVALID, nothing written or consumed");
+    written = 99;
+    consumed = 99;
+    check(decoder.decode(other_toc.data(), other_toc.size(), out.data(), out.size(), written,
+                         consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID &&
+              written == 0 && consumed == 0,
+          "a packet with another TOC => INPUT_INVALID, nothing written or consumed");
+    check(decoder.get_pending_bytes() == pending, "refused calls leave the packet in flight");
+
+    // The rest from a copy at another address, with the original scrambled, so a decoder still
+    // reading the original would decode garbage
+    const std::vector<uint8_t> moved = packet;
+    std::fill(packets[1].begin(), packets[1].end(), static_cast<uint8_t>(0xA5));
+    for (int guard = 0; consumed == 0 && guard < 10; ++guard) {
+        check(decoder.decode(moved.data(), moved.size(), out.data(), out.size(), written,
+                             consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
+              "the packet from another address succeeds");
+        append_pcm(pcm, out, written);
+    }
+    check(consumed == packet.size() && decoder.get_pending_bytes() == 0,
+          "moved packet consumed and drained");
+    same_pcm(reference, pcm, "packet passed again and moved");
+    // Output that needs no input ignores a new packet passed with it (consumed 0) until it is out:
+    // concealment, and the held part of a consumed single-frame packet
+    std::vector<std::vector<uint8_t>> singles = encode_frames(2);
+    if (singles.size() < 2) {
+        check(false, "single-frame packets built");
+        return;
+    }
+    std::vector<int16_t> conceal_reference;
+    {
+        micro_opus::OpusPacketDecoder whole(SAMPLE_RATE, CHANNELS);
+        std::vector<uint8_t> big(frame_bytes * 3);
+        check(whole.decode(singles[0].data(), singles[0].size(), big.data(), big.size(), written,
+                           consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+                  whole.conceal_loss(big.data(), big.size(), static_cast<size_t>(FRAME_SAMPLES) * 2,
+                                     written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
+              "reference concealment");
+        append_pcm(conceal_reference, big, written);
+    }
+    micro_opus::OpusPacketDecoder concealer(SAMPLE_RATE, CHANNELS);
+    check(concealer.decode(singles[0].data(), singles[0].size(), out.data(), out.size(), written,
+                           consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == singles[0].size(),
+          "single-frame packet decoded");
+    std::vector<int16_t> concealed;
+    check(concealer.conceal_loss(out.data(), out.size(), static_cast<size_t>(FRAME_SAMPLES) * 2,
+                                 written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              concealer.get_pending_bytes() == frame_bytes,
+          "concealment of two frames: one written, one pending");
+    append_pcm(concealed, out, written);
+    check(concealer.decode(singles[1].data(), singles[1].size(), out.data(), out.size(), written,
+                           consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0 && written == frame_bytes && concealer.get_pending_bytes() == 0,
+          "a packet passed with concealment pending: ignored, the concealment written");
+    append_pcm(concealed, out, written);
+    same_pcm(conceal_reference, concealed, "concealment drained past a new packet");
+
+    std::vector<uint8_t> half(frame_bytes / 2);
+    micro_opus::OpusPacketDecoder holder(SAMPLE_RATE, CHANNELS);
+    check(holder.decode(singles[0].data(), singles[0].size(), half.data(), half.size(), written,
+                        consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == singles[0].size() && holder.get_pending_bytes() == frame_bytes / 2,
+          "single-frame packet through half a frame: consumed, half held");
+    check(holder.decode(singles[1].data(), singles[1].size(), half.data(), half.size(), written,
+                        consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0 && written == frame_bytes / 2 && holder.get_pending_bytes() == 0,
+          "another packet passed with held output: ignored, the held half written");
+}
+
+// OggOpusDecoder copies no packet either. A packet in the caller's input stays unconsumed while
+// frames of it are left, so the caller passes it again with the rest of its input; a call without
+// it is refused. A packet assembled in the demuxer (input fed in small chunks) needs no input.
+void test_ogg_packet_left_in_input() {
+    std::printf("OggOpusDecoder: a packet in flight stays in the input\n");
+    std::vector<std::vector<uint8_t>> packets = group_frames(encode_frames(9), 3);
+    if (packets.empty()) {
+        check(false, "packets built");
+        return;
+    }
+    const std::vector<uint8_t> stream = build_ogg_stream(packets, FRAME_SAMPLES * 3, 0);
+    const size_t frame_bytes = static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t);
+    const std::vector<int16_t> reference =
+        decode_stream(stream, frame_bytes * 3, 0, "whole-packet buffer");
+
+    // Whole input at once (zero copy): every packet is decoded straight from the input. Each call
+    // gets a fresh copy of the unconsumed input, scrambled afterwards and kept alive for the whole
+    // test (so no later copy can reuse its address), so a decoder that kept a pointer into an
+    // earlier input would decode garbage.
+    std::vector<std::vector<uint8_t>> retired;
+    micro_opus::OggOpusDecoder decoder;
+    std::vector<uint8_t> out(frame_bytes);
+    std::vector<int16_t> pcm;
+    size_t pos = 0;
+    size_t refusals = 0;
+    for (size_t iterations = 0; pos < stream.size() || decoder.get_pending_samples() > 0;
+         ++iterations) {
+        if (iterations > MAX_ITERATIONS) {
+            check(false, "left-in-input decode terminates");
+            return;
+        }
+        size_t consumed = 99;
+        size_t samples = 99;
+        if (decoder.get_pending_samples() > 0) {
+            // Without its input, a packet with frames left can't go on: refused, nothing
+            // consumed. Output that needs no input (the last frame, held) is written as usual.
+            auto alone = decoder.decode(nullptr, 0, out.data(), out.size(), consumed, samples);
+            if (alone == micro_opus::OGG_OPUS_INPUT_INVALID && consumed == 0 && samples == 0) {
+                ++refusals;
+                // Shorter than the packet, or not starting with it: refused the same way, and
+                // the packet stays in flight for the right input below
+                std::vector<uint8_t> wrong(stream.begin() + static_cast<std::ptrdiff_t>(pos),
+                                           stream.end());
+                wrong[0] = static_cast<uint8_t>(wrong[0] ^ 0x04U);
+                consumed = 99;
+                samples = 99;
+                auto short_result = decoder.decode(stream.data() + pos, 1, out.data(), out.size(),
+                                                   consumed, samples);
+                const bool short_refused = short_result == micro_opus::OGG_OPUS_INPUT_INVALID &&
+                                           consumed == 0 && samples == 0;
+                consumed = 99;
+                samples = 99;
+                auto wrong_result = decoder.decode(wrong.data(), wrong.size(), out.data(),
+                                                   out.size(), consumed, samples);
+                const bool wrong_refused = wrong_result == micro_opus::OGG_OPUS_INPUT_INVALID &&
+                                           consumed == 0 && samples == 0;
+                if (!short_refused || !wrong_refused) {
+                    check(false, "input shorter than the packet, or another TOC => refused");
+                    return;
+                }
+            } else if (alone == micro_opus::OGG_OPUS_OK && consumed == 0 && samples > 0) {
+                append_pcm(pcm, out, samples * CHANNELS * sizeof(int16_t));
+                continue;
+            } else {
+                check(false, "without its input: refused, or held output only");
+                return;
+            }
+        }
+        std::vector<uint8_t> window(stream.begin() + static_cast<std::ptrdiff_t>(pos),
+                                    stream.end());
+        auto result = decoder.decode(window.empty() ? nullptr : window.data(), window.size(),
+                                     out.data(), out.size(), consumed, samples);
+        std::fill(window.begin(), window.end(), static_cast<uint8_t>(0xA5));
+        retired.push_back(std::move(window));  // Alive, so no later window reuses its address
+        if (result != micro_opus::OGG_OPUS_OK) {
+            check(false, "left-in-input decode succeeds");
+            return;
+        }
+        pos += consumed;
+        append_pcm(pcm, out, samples * CHANNELS * sizeof(int16_t));
+    }
+    check(refusals > 0, "packets stayed in the input while in flight");
+    check(pos == stream.size(), "the whole stream is consumed");
+    same_pcm(reference, pcm, "packets left in the input");
+
+    // Small input chunks: packets are assembled in the demuxer, which keeps them while in flight,
+    // so while one is in flight the rest of it is written with no input at all
+    micro_opus::OggOpusDecoder chunked;
+    std::vector<int16_t> chunked_pcm;
+    size_t drained_without_input = 0;
+    pos = 0;
+    for (size_t iterations = 0; pos < stream.size() || chunked.get_pending_samples() > 0;
+         ++iterations) {
+        if (iterations > MAX_ITERATIONS) {
+            check(false, "7-byte chunk decode terminates");
+            return;
+        }
+        size_t consumed = 0;
+        size_t samples = 0;
+        if (chunked.get_pending_samples() > 0) {
+            if (chunked.decode(nullptr, 0, out.data(), out.size(), consumed, samples) !=
+                    micro_opus::OGG_OPUS_OK ||
+                consumed != 0 || samples == 0) {
+                check(false, "a packet in the demuxer's buffer drains with no input");
+                return;
+            }
+            ++drained_without_input;
+            append_pcm(chunked_pcm, out, samples * CHANNELS * sizeof(int16_t));
+            continue;
+        }
+        const size_t feed = std::min<size_t>(7, stream.size() - pos);
+        if (chunked.decode(stream.data() + pos, feed, out.data(), out.size(), consumed, samples) !=
+            micro_opus::OGG_OPUS_OK) {
+            check(false, "7-byte chunk decode succeeds");
+            return;
+        }
+        pos += consumed;
+        append_pcm(chunked_pcm, out, samples * CHANNELS * sizeof(int16_t));
+    }
+    check(drained_without_input > 0, "packets in the demuxer's buffer were in flight");
+    same_pcm(reference, chunked_pcm, "packets assembled in the demuxer");
+
+    // Mixed: a caller that reads 1 to 1500 more bytes per call into its buffer and passes all of
+    // its unconsumed input, with output buffers of 1 to 2000 stereo frames, varied every call, so
+    // packets in flight come from the input and from the demuxer in turn
+    micro_opus::OggOpusDecoder mixed;
+    std::vector<int16_t> mixed_pcm;
+    uint32_t rng = 2026;
+    auto next = [&rng](uint32_t range) {
+        rng = rng * 1664525U + 1013904223U;
+        return 1U + (rng >> 8) % range;
+    };
+    pos = 0;
+    size_t buffered = 0;  // End of the bytes read so far; [pos, buffered) is unconsumed
+    for (size_t iterations = 0; pos < stream.size() || mixed.get_pending_samples() > 0;
+         ++iterations) {
+        if (iterations > MAX_ITERATIONS) {
+            check(false, "mixed chunking terminates");
+            return;
+        }
+        buffered = std::min<size_t>(buffered + next(1500), stream.size());
+        std::vector<uint8_t> window(stream.begin() + static_cast<std::ptrdiff_t>(pos),
+                                    stream.begin() + static_cast<std::ptrdiff_t>(buffered));
+        std::vector<uint8_t> mixed_out(static_cast<size_t>(next(2000)) * CHANNELS *
+                                       sizeof(int16_t));
+        size_t consumed = 0;
+        size_t samples = 0;
+        auto result = mixed.decode(window.empty() ? nullptr : window.data(), window.size(),
+                                   mixed_out.data(), mixed_out.size(), consumed, samples);
+        std::fill(window.begin(), window.end(), static_cast<uint8_t>(0xA5));
+        retired.push_back(std::move(window));
+        if (result != micro_opus::OGG_OPUS_OK) {
+            check(false, "mixed chunking decode succeeds");
+            return;
+        }
+        pos += consumed;
+        append_pcm(mixed_pcm, mixed_out, samples * CHANNELS * sizeof(int16_t));
+    }
+    same_pcm(reference, mixed_pcm, "mixed input chunks and output buffers");
+}
+
 // Both decoders refuse buffers below one frame
 void test_below_one_frame() {
     std::printf("Output buffers below one frame\n");
@@ -584,8 +903,9 @@ void test_below_one_frame() {
 
     micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
     size_t written = 7;
-    auto result =
-        decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written);
+    size_t packet_consumed = 0;
+    auto result = decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(),
+                                 written, packet_consumed);
     check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL,
           "OpusPacketDecoder rejects a sub-frame buffer");
     check(written == 0, "rejected decode clears bytes_written");
@@ -742,16 +1062,18 @@ void test_corrupt_packet() {
         micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
         std::vector<uint8_t> out(buffer_bytes);
         size_t written = 99;
-        auto result =
-            decoder.decode(corrupt.data(), corrupt.size(), out.data(), out.size(), written);
+        size_t packet_consumed = 0;
+        auto result = decoder.decode(corrupt.data(), corrupt.size(), out.data(), out.size(),
+                                     written, packet_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_DECODE_FAILED,
               "corrupt packet => DECODE_FAILED");
+        check(packet_consumed == corrupt.size(), "a dropped packet is consumed");
         check(written == 0, "failed decode clears bytes_written");
         check(decoder.get_pending_bytes() == 0, "failed decode leaves nothing pending");
 
         // The decoder still takes the next good packet.
-        result =
-            decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written);
+        result = decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written,
+                                packet_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
               "decoder recovers after a corrupt packet");
         check(written > 0, "recovery decode outputs audio");
@@ -772,6 +1094,8 @@ int main() {
     test_raw_packets(3);
     test_raw_packets(6);
 
+    test_packet_passed_again();
+    test_ogg_packet_left_in_input();
     test_conceal_partial();
     test_conceal_chunked();
     test_below_one_frame();

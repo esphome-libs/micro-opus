@@ -107,10 +107,13 @@ bool decode_packets(OpusPacketDecoder& dec, const Packets& packets, size_t outpu
     out.clear();
     Pcm buffer(output_bytes / sizeof(int16_t));
     for (const auto& packet : packets) {
+        // The same packet each call until its output is done (ignored once only output is left)
         do {
             size_t written = 0;
+            size_t consumed = 0;
             if (dec.decode(packet.data(), packet.size(), reinterpret_cast<uint8_t*>(buffer.data()),
-                           output_bytes, written) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                           output_bytes, written,
+                           consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
             out.insert(out.end(), buffer.begin(),
@@ -166,8 +169,9 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono) {
     dec.reset(RATE, 2);
     Pcm small(SMALL / sizeof(int16_t));
     size_t written = 0;
+    size_t consumed = 0;
     check(dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
-                     SMALL, written) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+                     SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
               dec.get_pending_bytes() > 0,
           "output left pending before a mid-packet reset");
     dec.reset(RATE, 1);
@@ -177,13 +181,15 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono) {
 
     // Formats libopus refuses fail on decode, and a later valid format still works
     dec.reset(RATE, 3);
-    check(dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
-                     SMALL, written) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
-          "3 channels refused after reset(rate, 3)");
+    check(
+        dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
+                   SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
+        "3 channels refused after reset(rate, 3)");
     dec.reset(44100, 2);
-    check(dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
-                     SMALL, written) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
-          "44.1 kHz refused after reset(44100, 2)");
+    check(
+        dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
+                   SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
+        "44.1 kHz refused after reset(44100, 2)");
     dec.reset(RATE, 2);
     check(decode_packets(dec, stereo, WHOLE, out) && out == ref_stereo,
           "stereo after refused formats");
