@@ -1,0 +1,83 @@
+--- a/silk/API.h
++++ b/silk/API.h
+@@ -134,6 +134,15 @@
+     int                             arch                /* I    Run-time architecture                           */
+ );
+
++/*****************************************************************************/
++/* Read the remaining frames of a payload whose first frames silk_Decode()   */
++/* decoded (no loss), without decoding them or changing the decoder state    */
++/*****************************************************************************/
++void silk_Skip_Frames(
++    void                            *decState,          /* I    Decoder state                                   */
++    ec_dec                          *psRangeDec         /* I/O  Compressor data structure                       */
++);
++
+ #if 0
+ /**************************************/
+ /* Get table of contents for a packet */
+--- a/silk/dec_API.c
++++ b/silk/dec_API.c
+@@ -472,6 +472,62 @@
+     }
+     RESTORE_STACK;
+     return ret;
++}
++
++/* Read the remaining frames of a payload as silk_Decode() reads them (FLAG_DECODE_NORMAL), */
++/* without decoding them: only silk_decode_indices() writes state, which is restored        */
++void silk_Skip_Frames(
++    void                            *decState,          /* I    Decoder state                                   */
++    ec_dec                          *psRangeDec         /* I/O  Compressor data structure                       */
++)
++{
++    silk_decoder *psDec = ( silk_decoder * )decState;
++    silk_decoder_state *channel_state = psDec->channel_state;
++    SideInfoIndices saved_indices[ DECODER_NUM_CHANNELS ];
++    opus_int saved_signal_type[ DECODER_NUM_CHANNELS ];
++    opus_int16 saved_lag_index[ DECODER_NUM_CHANNELS ];
++    opus_int16 pulses[ MAX_FRAME_LENGTH ];
++    opus_int32 MS_pred_Q13[ 2 ];
++    opus_int i, n, condCoding, decode_only_middle;
++    opus_int prev_decode_only_middle = psDec->prev_decode_only_middle;
++    opus_int nChannels = psDec->nChannelsInternal;
++
++    for( n = 0; n < nChannels; n++ ) {
++        saved_indices[ n ] = channel_state[ n ].indices;
++        saved_signal_type[ n ] = channel_state[ n ].ec_prevSignalType;
++        saved_lag_index[ n ] = channel_state[ n ].ec_prevLagIndex;
++    }
++    for( i = channel_state[ 0 ].nFramesDecoded; i < channel_state[ 0 ].nFramesPerPacket; i++ ) {
++        decode_only_middle = 0;
++        if( nChannels == 2 ) {
++            silk_stereo_decode_pred( psRangeDec, MS_pred_Q13 );
++            if( channel_state[ 1 ].VAD_flags[ i ] == 0 ) {
++                silk_stereo_decode_mid_only( psRangeDec, &decode_only_middle );
++            }
++        }
++        for( n = 0; n < nChannels; n++ ) {
++            if( n == 0 || !decode_only_middle ) {
++                /* silk_Decode() has counted channel 0's frame before the side's, so both */
++                /* channels see this frame's index i                                     */
++                if( i <= 0 ) {
++                    condCoding = CODE_INDEPENDENTLY;
++                } else if( n > 0 && prev_decode_only_middle ) {
++                    condCoding = CODE_INDEPENDENTLY_NO_LTP_SCALING;
++                } else {
++                    condCoding = CODE_CONDITIONALLY;
++                }
++                silk_decode_indices( &channel_state[ n ], psRangeDec, i, 0, condCoding );
++                silk_decode_pulses( psRangeDec, pulses, channel_state[ n ].indices.signalType,
++                    channel_state[ n ].indices.quantOffsetType, channel_state[ n ].frame_length );
++            }
++        }
++        prev_decode_only_middle = decode_only_middle;
++    }
++    for( n = 0; n < nChannels; n++ ) {
++        channel_state[ n ].indices = saved_indices[ n ];
++        channel_state[ n ].ec_prevSignalType = saved_signal_type[ n ];
++        channel_state[ n ].ec_prevLagIndex = saved_lag_index[ n ];
++    }
+ }
+
+ #if 0

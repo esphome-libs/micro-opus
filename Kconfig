@@ -61,9 +61,9 @@ menu "Opus Audio Codec"
             Sizing" in the micro-opus README for measured sizes.
 
             Decoding mono or stereo (channel mapping family 0) streams needs
-            16384 in fixed point. In floating point it needs 32768 (24576 for
+            16384 in fixed point. In floating point it needs 28672 (24576 for
             mono output only), whatever the size of the output buffer: below
-            69632 the decoders decode one Opus frame at a time instead of a
+            69632 the decoders decode 20 ms or less at a time instead of a
             whole packet in one call.
 
             Opus does not bounds-check this buffer: too small a size corrupts

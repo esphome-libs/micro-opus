@@ -21,8 +21,9 @@
 # --pseudostack-size sets CONFIG_OPUS_PSEUDOSTACK_SIZE (default: the Kconfig
 # default, 120000 float or 57344 fixed) and builds in build/<variant>-<BYTES>.
 # The firmware decodes into a buffer that holds a whole packet, so
-# --pseudostack-size 32768 checks that float decoding takes one Opus frame at a
-# time and still conforms at the README's smallest float decode size.
+# --pseudostack-size 28672 checks that float decoding takes one unit (an Opus
+# frame, or a 20 ms part of a 40 or 60 ms SILK frame) at a time and still
+# conforms at the README's smallest float size for stereo output.
 #
 # --no-build runs the firmware already in build/<variant>; CI builds it first,
 # with the same idf.py command, so its ccache steps can sit between the two.

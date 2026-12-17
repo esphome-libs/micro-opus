@@ -61,8 +61,10 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 4. **PSRAM preference** - Uses `heap_caps_malloc_prefer()` for flexible memory placement
 5. **Partial output** - A packet that doesn't fit the output buffer is decoded one Opus frame at a
    time with `opus_decode_single_frame()` (added by `opus_decode_single_frame.patch`), which takes
-   the packet's TOC apart from the frame bytes, so the input is never written. The packet is copied
-   only when frames are left for later calls. Floating-point builds with a pseudostack below 69632,
+   the packet's TOC apart from the frame bytes, so the input is never written. A 40 or 60 ms SILK
+   frame is split further into 20 ms parts with `opus_decode_single_frame_part()`
+   (`opus_decode_single_frame_part.patch`), so the holding buffer never exceeds 20 ms. The packet
+   is copied only when units are left for later calls. Floating-point builds with a pseudostack below 69632,
    or in alloca mode, always take this path, even when the packet fits
    (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`). Multistream still needs a whole-packet buffer
 
@@ -129,6 +131,11 @@ git add lib/opus
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,
-  `ctest -L conformance`, and `host_examples/opus_to_wav/test_partial_output.py`
-- **An Opus frame can't be split** - SILK/hybrid output exists only in the caller's buffer, so
-  sub-frame output comes from holding a decoded frame
+  `test_decode_single_frame`, `ctest -L conformance`, and
+  `host_examples/opus_to_wav/test_partial_output.py`. The one exception is float soft clipping,
+  which runs per unit, so audio past full scale can differ
+- **Only a 40/60 ms SILK frame splits below a frame** - libopus decodes it as 20 ms SILK frames,
+  which `opus_decode_single_frame_part.patch` returns one per call; its CELT start/end steps
+  (redundancy, transition fades) must keep upstream's order, and a frame after a non-SILK frame
+  needs the redundancy bits before its first part is final. CELT and hybrid frames (20 ms at most)
+  can't be split

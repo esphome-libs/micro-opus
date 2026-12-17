@@ -29,6 +29,8 @@ set(OPUS_DIFFS_DIR "${OPUS_PATCHES_DIR}/diffs")
 set(OPUS_CORE_PATCHES
     celt_stack_alloc.patch
     opus_decode_single_frame.patch
+    silk_skip_frames.patch
+    opus_decode_single_frame_part.patch
 )
 
 # ESP32-S3 Xtensa LX7 patches (applied only for esp32s3 target)

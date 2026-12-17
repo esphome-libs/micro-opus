@@ -254,9 +254,9 @@ set_tests_properties(test_multistream_guard_small PROPERTIES LABELS unit)
 # Small floating-point pseudostack libraries for the large-output-buffer test
 #
 # Floating point below the 69632 a whole 120 ms packet needs in one opus_decode() call, so
-# OpusPacketDecoder must decode one Opus frame at a time even into a buffer that holds the whole
-# packet. Two sizes from the README's Pseudostack Sizing table:
-# - 32768, "Decode to mono or stereo output": every case.
+# OpusPacketDecoder must decode one unit (at most 20 ms) at a time even into a buffer that holds
+# the whole packet. Two sizes from the README's Pseudostack Sizing table:
+# - 28672, "Decode to mono or stereo output": every case.
 # - 24576, "Decode to mono output" (the Kconfig minimum): mono output only (MONO_OUTPUT_ONLY).
 # ENABLE_HARDENING turns an overrun into an abort, as for the multistream guard library above.
 # Always a threadsafe pseudostack, whatever OPUS_ALLOCATION_MODE says.
@@ -302,9 +302,9 @@ function(micro_opus_add_large_output_test name library stack_size)
     set_tests_properties(${name} PROPERTIES LABELS unit)
 endfunction()
 
-micro_opus_add_hardened_float_library(micro_opus_float_small_stack 32768)
+micro_opus_add_hardened_float_library(micro_opus_float_small_stack 28672)
 micro_opus_add_large_output_test(test_large_output_buffer_float_small
-    micro_opus_float_small_stack 32768)
+    micro_opus_float_small_stack 28672)
 
 micro_opus_add_hardened_float_library(micro_opus_float_mono_stack 24576)
 micro_opus_add_large_output_test(test_large_output_buffer_float_mono
@@ -345,8 +345,8 @@ if(NOT WIN32)
     set_tests_properties(conformance_vectors_partial
         PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 
-    # Floating point at 32768 bytes, hardened: decode_vectors' output buffer holds a whole 120 ms
-    # packet, so this is the frame-at-a-time path conforming where the fast path would overflow.
+    # Floating point at 28672 bytes, hardened: decode_vectors' output buffer holds a whole 120 ms
+    # packet, so this is the unit-at-a-time path conforming where the fast path would overflow.
     add_executable(decode_vectors_float_small conformance/decode_vectors.cpp)
     target_link_libraries(decode_vectors_float_small PRIVATE micro_opus_float_small_stack)
     micro_opus_test_warnings(decode_vectors_float_small)
