@@ -47,18 +47,16 @@ namespace micro_opus {
 
 /// @brief Result codes for OpusPacketDecoder operations
 ///
-/// Non-negative values (>= 0) indicate success, negative values indicate errors. Two errors keep
-/// the current packet: OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (retry with a buffer of
-/// at least PcmFormat::min_output_bytes()) and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID. The latter
-/// also refuses a packet passed again in place of one still in flight (no packet, or another
-/// length or TOC; see decode()): that packet stays in flight, and every later packet is refused
-/// the same way until it is passed again or reset() gives it up. Any other error leaves the
-/// decoder usable for the next packet but discards the current one.
-///
-/// decode() reports through bytes_consumed whether the packet is done with: on an error that
-/// discards it, bytes_consumed is the packet's length, as for a packet fully decoded; on one the
-/// same packet can be retried with (an output buffer too small, invalid arguments, or the decoder
-/// state's allocation), it is 0.
+/// Non-negative values (>= 0) indicate success, negative values indicate errors. Three errors keep
+/// the current packet (bytes_consumed 0), so the same call can be retried:
+/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (with a buffer of at least
+/// PcmFormat::min_output_bytes()), OPUS_PACKET_DECODER_ERROR_INPUT_INVALID, and
+/// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state. INPUT_INVALID also refuses
+/// a packet passed again in place of one still in flight (no packet, or another length or TOC;
+/// see decode()): that packet stays in flight, and every later packet is refused the same way
+/// until it is passed again or reset() gives it up. Any other error discards the current packet
+/// (bytes_consumed is its length, as for a packet fully decoded) and leaves the decoder usable for
+/// the next one.
 ///
 /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
 /// audio) can be retried with the same packet. For the holding buffer of a packet decoded across
@@ -82,7 +80,8 @@ enum OpusPacketResult : int8_t {
     // Errors (< 0)
     OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL =
         -1,  // Output buffer can't hold one frame (num_channels() * 2 bytes)
-    OPUS_PACKET_DECODER_ERROR_INPUT_INVALID = -2,  // Null/empty packet or invalid arguments
+    OPUS_PACKET_DECODER_ERROR_INPUT_INVALID =
+        -2,  // Null/empty packet, invalid arguments, or not the packet in flight passed again
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
         -3,  // An allocation failed: decoder state (first use) or holding buffer
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
@@ -196,9 +195,9 @@ public:
  *    again
  *
  * A buffer smaller than max_output_bytes() also works: a packet that doesn't fit takes several
- * calls, each passing the same packet (bytes_consumed stays 0 until it is decoded). At the end of
- * the stream, drain what remains with decode(nullptr, 0, ...) while get_pending_bytes() is
- * nonzero.
+ * calls, each passing the same packet (bytes_consumed stays 0 until all of its units are
+ * decoded). Once the last packet is consumed, drain what is still pending with
+ * decode(nullptr, 0, ...) while get_pending_bytes() is nonzero.
  *
  * Example:
  * @code
@@ -300,7 +299,8 @@ public:
 
     /// @brief Decode one complete Opus packet to PCM
     ///
-    /// Each call must provide exactly one whole Opus packet. The decoder writes 16-bit signed PCM,
+    /// Each call that reads input takes exactly one whole Opus packet. The decoder writes 16-bit
+    /// signed PCM,
     /// interleaved in channel order.
     ///
     /// If the packet does not fit in the output buffer, the call writes as many whole frames as fit
@@ -313,7 +313,7 @@ public:
     /// Once every unit of the packet is decoded, bytes_consumed is its length, even if output is
     /// still pending (the last unit, waiting in the holding buffer, or concealment from
     /// conceal_loss()). Such output needs no input: decode() writes it and ignores its input
-    /// (bytes_consumed 0), so either pass the next packet again on the next call, or nullptr with
+    /// (bytes_consumed 0), so pass the packet it ignored again on the next call, or nullptr with
     /// input_len 0 at the end of the stream.
     ///
     /// @param input Pointer to the Opus packet (must not be nullptr, except while only output that
@@ -436,11 +436,11 @@ private:
                                  size_t usable, size_t& bytes_written, size_t& bytes_consumed);
 
     /// @brief Decode one unit of the packet in flight into dest
-    OpusPacketResult decode_one_frame(const uint8_t* packet, size_t packet_len, uint8_t* dest,
-                                      size_t dest_samples, size_t& samples_written);
+    OpusPacketResult decode_one_unit(const uint8_t* packet, size_t packet_len, uint8_t* dest,
+                                     size_t dest_samples, size_t& samples_written);
 
-    /// @brief Grow a buffer to at least needed bytes (contents are not kept)
-    static bool ensure_buffer(uint8_t*& buffer, size_t& capacity, size_t needed);
+    /// @brief Grow hold_ to at least needed bytes (contents are not kept)
+    bool ensure_hold(size_t needed);
 
     /// @brief Drop the packet in flight and its pending output, keeping the buffers
     void reset_unit();
@@ -448,10 +448,10 @@ private:
     /// @brief Output bytes of the next unit to decode: a frame of the packet in flight, or a
     /// conceal_loss() unit (the last of which may be shorter)
     size_t next_unit_bytes() const {
-        if (this->is_plc_ && this->next_frame_ + 1U == this->frame_count_) {
+        if (this->is_plc_ && this->next_unit_ + 1U == this->unit_count_) {
             return this->plc_last_samples_ * this->output_frame_bytes();
         }
-        return this->frame_out_bytes_;
+        return this->unit_out_bytes_;
     }
 
     /// @brief Bytes in one output frame
@@ -486,11 +486,11 @@ private:
     size_t required_output_bytes_{0};
 
     size_t decoder_state_capacity_{0};
-    size_t packet_len_{0};  // Length of the packet in flight, which must be passed again
+    size_t packet_len_{0};  // Length of the packet in flight, checked when it is passed again
     size_t hold_capacity_{0};
     size_t hold_pos_{0};  // Undelivered bytes are [hold_pos_, hold_end_)
     size_t hold_end_{0};
-    size_t frame_out_bytes_{0};    // Output bytes per unit of the packet in flight
+    size_t unit_out_bytes_{0};     // Output bytes per unit of the packet in flight
     size_t plc_frame_samples_{0};  // conceal_loss() samples per unit (at most 20 ms)
     size_t plc_last_samples_{0};   // conceal_loss() samples in the last unit (the remainder)
 
@@ -501,8 +501,8 @@ private:
 
     // Units in the packet in flight (its Opus frames, or the 20 ms parts of its 40 or 60 ms SILK
     // frames), or conceal_loss() units (a long span has many)
-    uint16_t frame_count_{0};
-    uint16_t next_frame_{0};  // Next unit to decode; == frame_count_ once all are decoded
+    uint16_t unit_count_{0};
+    uint16_t next_unit_{0};  // Next unit to decode; == unit_count_ once all are decoded
 
     // 8-bit fields
 

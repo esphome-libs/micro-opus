@@ -76,7 +76,8 @@ enum OggOpusResult : int8_t {
     OGG_OPUS_OK = 0,  ///< Success (check samples_decoded output parameter)
 
     // Input/Stream errors (invalid Ogg container or stream structure)
-    OGG_OPUS_INPUT_INVALID = -1,  ///< Invalid or unsupported Ogg/Opus stream
+    OGG_OPUS_INPUT_INVALID = -1,  ///< Invalid or unsupported Ogg/Opus stream, or the packet in
+                                  ///< flight missing from the input
 
     // Decoder state errors (initialization issues)
     OGG_OPUS_NOT_INITIALIZED = -2,  ///< Decoder not initialized
@@ -124,10 +125,9 @@ enum OggOpusResult : int8_t {
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
  *       stream still can when a packet needs a buffer larger than any so far,
- *       with an output buffer smaller than the packet: a copy of a multi-frame
- *       packet whose frames don't all start in the buffer, or a holding buffer
- *       for a frame the space left can't take. That packet, or what is left of
- *       it, is discarded, and part of it may already have been decoded, so the
+ *       with an output buffer smaller than the packet: a holding buffer for a
+ *       unit (at most 20 ms) the space left can't take. That packet, or what is
+ *       left of it, is discarded, and part of it may already have been decoded, so the
  *       decoder history no longer matches the stream: treat the stream as
  *       failed, and stop or reset() before decoding more.
  *
@@ -250,12 +250,14 @@ public:
      * more of that packet and reads no new packet. Its bytes are not copied: when they are in
      * your input, they stay unconsumed (bytes_consumed stops at the packet's start) until the
      * packet is decoded, so keep passing all of your unconsumed input, as after any call, and it
-     * is read from there. Pass at least what you passed before, less bytes_consumed: a prefix
-     * shorter than the packet won't do. After the last input, keep calling, with what is left of
-     * the input (nullptr and input_len 0 once it is all consumed), until get_pending_samples() is
-     * 0, or the end of the stream is lost. A call that needs the packet's bytes and doesn't get
-     * them (too few bytes, or not starting with the packet) returns OGG_OPUS_INPUT_INVALID,
-     * consuming nothing, with the packet still in flight.
+     * is read from there. Passing at least what you passed before, less bytes_consumed, always
+     * does; a prefix shorter than the packet doesn't. After the last input, keep calling, with what
+     * is left of the input (nullptr and input_len 0 once it is all consumed), until
+     * get_pending_samples() is 0, or the end of the stream is lost. A call that needs the packet's
+     * bytes and doesn't get them (too few bytes, or another TOC byte at the start) returns
+     * OGG_OPUS_INPUT_INVALID, consuming nothing, with the packet still in flight. Only the length
+     * and the TOC byte are checked: other input in the packet's place can't be detected and
+     * corrupts the audio.
      *
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
@@ -268,7 +270,8 @@ public:
      *               16-bit signed PCM samples (int16_t).
      * @param output_size Number of bytes available in output buffer (at least
      *                    get_channels() * 2 once decoding begins)
-     * @param bytes_consumed [OUT] Number of input bytes consumed (may be buffered internally)
+     * @param bytes_consumed [OUT] Number of input bytes consumed (may be buffered internally).
+     *                       A packet still being decoded from the input is left unconsumed.
      * @param samples_decoded [OUT] Number of PCM samples decoded (per channel)
      *
      * @return OggOpusResult result code
@@ -285,7 +288,9 @@ public:
      *             multistream decoder (channel mapping family other than 0) when the
      *             configured pseudostack is too small for it. The latter is returned by
      *             the call that reads the OpusHead, and then by every call until reset(),
-     *             each consuming no input (see the class-level note).
+     *             each consuming no input (see the class-level note). Also a call that
+     *             doesn't pass the packet in flight left in the input (consuming nothing;
+     *             see above).
      *           - OGG_OPUS_DECODE_*: Opus decode errors (see OggOpusResult enum)
      *
      * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
@@ -546,7 +551,8 @@ private:
     size_t ms_state_capacity_{0};
 
     // Length of the packet in flight, which the packet decoder needs passed again while units of
-    // it are left (flight_needs_packet_)
+    // it are left (flight_needs_packet_): checked against the input here, and exactly what is
+    // consumed once the packet no longer needs its bytes
     size_t flight_packet_len_{0};
 
     // Packet in flight, in samples per channel: visible range [window_lo_, window_hi_) and the
@@ -582,16 +588,18 @@ private:
     // Pre-skip tracking
     bool pre_skip_applied_{false};
 
-    // A packet has output left to write; no input is read until it clears
+    // A packet has output left to write; no new packet is read until it clears
     bool packet_in_flight_{false};
 
     // Units of the packet in flight are left to decode, from its bytes: at flight_packet_ (the
     // demuxer's buffer, untouched until the next packet is read) or, with flight_in_input_, at
     // the start of the caller's input, left unconsumed until the packet no longer needs them
     bool flight_needs_packet_{false};
-    bool flight_in_input_{false};
+    bool flight_in_input_{false};  // The packet's bytes are at the start of the caller's input
 
-    // TOC byte of the packet in flight, checked against the input that should start with it
+    // TOC byte of the packet in flight, checked against the input that should start with it.
+    // The packet decoder checks it too, but this decoder must check the input before passing it
+    // on, so that a refusal consumes nothing.
     uint8_t flight_packet_toc_{0};
 
     // The backend for the current stream is set up (decode() does it once the headers are parsed,

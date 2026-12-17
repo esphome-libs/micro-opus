@@ -125,9 +125,8 @@ OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder, const uint8_
 
 // Whether p points into [begin, begin + len), comparing unrelated pointers safely
 bool points_into(const uint8_t* p, const uint8_t* begin, size_t len) {
-    const std::less_equal<const uint8_t*> le;
-    const std::less<const uint8_t*> lt;
-    return begin != nullptr && le(begin, p) && lt(p, begin + len);
+    const std::less<const uint8_t*> lt{};
+    return begin != nullptr && !lt(p, begin) && lt(p, begin + len);
 }
 }  // namespace
 
@@ -504,6 +503,7 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
         return map_packet_decoder_result(packet_result);
     }
+    // Units left for later calls are decoded from the packet's bytes (consumed is 0 until all are)
     const uint8_t* units_from = (consumed == 0) ? packet_data : nullptr;
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
@@ -515,9 +515,11 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     }
     window_pos_ = 0;
     packet_in_flight_ = true;
-    flight_needs_packet_ = units_from != nullptr;
-    flight_packet_len_ = packet_len;
-    flight_packet_toc_ = packet_data[0];
+    flight_needs_packet_ = consumed == 0;
+    if (flight_needs_packet_) {
+        flight_packet_len_ = packet_len;
+        flight_packet_toc_ = packet_data[0];
+    }
     return emit_audio(first_piece_bytes, units_from, packet_len, output, output_size,
                       samples_decoded);
 }
@@ -649,9 +651,9 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
                                     usable - written, pulled_bytes, consumed);
         if (packet_result == OPUS_PACKET_DECODER_ERROR_INPUT_INVALID && consumed == 0 &&
             packet_decoder_->get_pending_bytes() > 0) {
-            // A refused re-feed (it comes before any output of this call): the packet stays in
-            // flight, nothing written, and decode() consumes nothing
-            samples_decoded = 0;
+            // Defensive: decode() checks the packet's length and TOC before passing it, so the
+            // packet decoder doesn't refuse it. If it did, the refusal comes on this call's first
+            // pull, before any output: keep the packet in flight and consume nothing.
             return OGG_OPUS_INPUT_INVALID;
         }
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
@@ -841,7 +843,7 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         return OGG_OPUS_INPUT_INVALID;
     }
 
-    // Validate input pointer (null is allowed with no bytes, to drain pending output)
+    // Validate input pointer (null with no bytes drains pending output that needs no input)
     if (!input && input_len > 0) {
         return OGG_OPUS_INPUT_INVALID;
     }
@@ -856,7 +858,7 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         }
     }
 
-    // Pending output goes out before any more input is read
+    // Pending output goes out before another packet is read
     if (packet_in_flight_) {
         const uint8_t* packet = nullptr;
         if (flight_needs_packet_) {
@@ -987,7 +989,9 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
                 // (handle_zero_copy_return()). Leave it unconsumed, so the caller passes it again
                 // at the start of the next input.
                 if (packet.data + packet.length != input + bytes_consumed) {
-                    // Unreachable: the bytes after the packet would be lost
+                    // Unreachable (handle_zero_copy_return() never returns such a packet). The
+                    // input after the packet couldn't stay unconsumed with it, so drop the packet,
+                    // its output in this call included, rather than lose those bytes.
                     static_cast<void>(
                         discard_pending(*packet_decoder_, packet.data, packet.length));
                     packet_in_flight_ = false;

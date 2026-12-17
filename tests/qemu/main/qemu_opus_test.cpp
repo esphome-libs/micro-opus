@@ -154,6 +154,11 @@ bool decode_vector(const qemu_vector_t& vec, int channels, long* out_bytes) {
         const auto result = decoder.decode(vec.data + off, len, out.data(), out.size(),
                                            bytes_written, bytes_consumed);
         off += len;
+        if (result == micro_opus::OPUS_PACKET_DECODER_SUCCESS && bytes_consumed != len) {
+            std::printf("\n@@FAIL name=%s ch=%d err=not_consumed\n", vec.name, channels);
+            ok = false;
+            break;
+        }
         if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
             std::printf("\n@@FAIL name=%s ch=%d err=decode_%d\n", vec.name, channels,
                         static_cast<int>(result));

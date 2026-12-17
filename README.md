@@ -164,8 +164,9 @@ while (have_input_data || decoder.get_pending_samples() > 0) {
         bytes_consumed, samples_decoded
     );
 
-    // Stop on any error: some (an invalid or rejected stream, a too-small output buffer) consume
-    // no input, so retrying the same call would repeat forever
+    // Stop on any error: some (an invalid or rejected stream, a too-small output buffer, or a
+    // packet in flight missing from the input) consume no input, so retrying the same call would
+    // repeat forever
     if (result != micro_opus::OGG_OPUS_OK) {
         // Handle the error
         break;
@@ -192,7 +193,7 @@ See the [decode benchmark example](examples/decode_benchmark) for a complete wor
 
 Both decoders accept an output buffer smaller than a packet, down to one frame (`channels * 2` bytes). If a packet does not fit, `decode()` fills the buffer and keeps the rest pending, and the following calls output more of it. Neither decoder copies the packet, so its bytes must still be there on those calls:
 
-- `OggOpusDecoder`: pass all of your unconsumed input on every call, as always. A packet in flight that was read straight from your input stays unconsumed (`bytes_consumed` stops at its start) until its last frame is decoded, so the next calls get it again. Pass at least what you passed before, less `bytes_consumed`: a prefix shorter than the packet won't do. A call that needs those bytes and doesn't get them returns `OGG_OPUS_INPUT_INVALID` without consuming anything, and the packet stays in flight.
+- `OggOpusDecoder`: pass all of your unconsumed input on every call, as always. A packet in flight that was read straight from your input stays unconsumed (`bytes_consumed` stops at its start) until it is fully decoded, so the next calls get it again. Passing at least what you passed before, less `bytes_consumed`, always does; a prefix shorter than the packet doesn't. A call that needs those bytes and doesn't get them (too few, or another TOC byte at the start) returns `OGG_OPUS_INPUT_INVALID` without consuming anything, and the packet stays in flight. Only the length and the TOC byte are checked.
 - `OpusPacketDecoder`: pass the same packet again until `bytes_consumed` is nonzero. It may move between calls, but its bytes must not change. Output still pending after that (the last unit, held) needs no input.
 
 Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacketDecoder`) is 0, including after your input runs out, or the end of the stream is lost. Once nothing of a packet is left to decode, `nullptr` with an input length of 0 drains the rest.

@@ -429,7 +429,8 @@ bool test_split_packet_allocates_nothing() {
     micro_opus::test_hooks::fail_decoder_allocations = 1;
     std::vector<uint8_t> got;
     bool ok = decode_split(decoder, out, got);
-    // Still armed: nothing allocated (decode() would have consumed it; cppcheck can't see that)
+    // Still armed: nothing allocated (an allocation would have used up the armed failure;
+    // cppcheck can't see that)
     // cppcheck-suppress knownConditionTrueFalse
     ok &= micro_opus::test_hooks::fail_decoder_allocations == 1;
     micro_opus::test_hooks::fail_decoder_allocations = 0;
@@ -455,7 +456,7 @@ bool test_split_packet_allocates_nothing() {
         micro_opus::test_hooks::fail_decoder_allocations = 1;
         std::vector<uint8_t> decoded;
         no_alloc &= decode_split(warm, most, decoded);
-        // Still armed: nothing allocated (as above)
+        // Still armed: nothing allocated (an allocation would have used up the armed failure)
         // cppcheck-suppress knownConditionTrueFalse
         no_alloc &= micro_opus::test_hooks::fail_decoder_allocations == 1;
         micro_opus::test_hooks::fail_decoder_allocations = 0;
@@ -463,7 +464,86 @@ bool test_split_packet_allocates_nothing() {
     }
     std::printf("OpusPacketDecoder packet through 5.5 frames and the holding buffer: %s\n",
                 no_alloc ? "no allocation, matches" : "FAILED");
-    return ok && no_alloc;
+    // A holding buffer that can't be allocated partway through the packet drops it: the error
+    // consumes the packet, leaves nothing pending, and the next packet decodes
+    bool drops = true;
+    {
+        micro_opus::OpusPacketDecoder cold(48000, 2);
+        std::vector<uint8_t> whole(FRAME_BYTES);
+        drops &= cold.decode(first.data(), first.size(), whole.data(), whole.size(), written,
+                             consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+        std::vector<uint8_t> frame_and_half(FRAME_BYTES * 3 / 2);
+        micro_opus::test_hooks::fail_decoder_allocations = 1;
+        const auto failed = cold.decode(packet.data(), packet.size(), frame_and_half.data(),
+                                        frame_and_half.size(), written, consumed);
+        micro_opus::test_hooks::fail_decoder_allocations = 0;
+        drops &= failed == micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+        drops &= written == 0 && consumed == packet.size() && cold.get_pending_bytes() == 0;
+        drops &= cold.decode(first.data(), first.size(), whole.data(), whole.size(), written,
+                             consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+                 consumed == first.size();
+    }
+    std::printf("OpusPacketDecoder holding buffer failing mid-packet: %s\n",
+                drops ? "packet consumed, next one decodes" : "FAILED");
+
+    // The same through OggOpusDecoder, on a call resuming a packet left in the input: the error
+    // consumes the packet's bytes, so the stream doesn't wedge and the next packets decode
+    bool ogg_drops = true;
+    {
+        std::vector<uint8_t> stream;
+        auto append = [&stream](const std::vector<uint8_t>& page) {
+            stream.insert(stream.end(), page.begin(), page.end());
+        };
+        constexpr int OGG_PACKETS = 3;
+        append(make_ogg_page(OGG_FLAG_BOS, 0, SERIAL_NUMBER, 0, make_opus_head_family0(2, 0)));
+        append(make_ogg_page(0x00, 0, SERIAL_NUMBER, 1, make_opus_tags()));
+        for (int p = 0; p < OGG_PACKETS; ++p) {
+            const bool last = p + 1 == OGG_PACKETS;
+            append(make_ogg_page(last ? OGG_FLAG_EOS : 0x00,
+                                 static_cast<uint64_t>(p + 1) * GROUP * FRAME_SIZE, SERIAL_NUMBER,
+                                 static_cast<uint32_t>(p + 2), packet));
+        }
+
+        micro_opus::OggOpusDecoder ogg;
+        std::vector<uint8_t> one(FRAME_BYTES);
+        std::vector<uint8_t> frame_and_half(FRAME_BYTES * 3 / 2);
+        size_t pos = 0;
+        size_t samples = 0;
+        // One frame per call (no holding buffer) until the first packet is in flight
+        for (int guard = 0; ogg.get_pending_samples() == 0 && guard < 20; ++guard) {
+            ogg_drops &= ogg.decode(stream.data() + pos, stream.size() - pos, one.data(),
+                                    one.size(), consumed, samples) == micro_opus::OGG_OPUS_OK;
+            pos += consumed;
+        }
+        ogg_drops &= ogg.get_pending_samples() > 0;
+        // Resume with room for a frame and a half: the half needs the holding buffer
+        micro_opus::test_hooks::fail_decoder_allocations = 1;
+        const auto failed =
+            ogg.decode(stream.data() + pos, stream.size() - pos, frame_and_half.data(),
+                       frame_and_half.size(), consumed, samples);
+        micro_opus::test_hooks::fail_decoder_allocations = 0;
+        ogg_drops &= failed == micro_opus::OGG_OPUS_ALLOCATION_FAILED;
+        ogg_drops &= consumed == packet.size() && ogg.get_pending_samples() == 0;
+        pos += consumed;
+        // The other packets decode in full
+        size_t after = 0;
+        for (int guard = 0; (pos < stream.size() || ogg.get_pending_samples() > 0) && guard < 100;
+             ++guard) {
+            const size_t left = stream.size() - pos;
+            if (ogg.decode(left > 0 ? stream.data() + pos : nullptr, left, one.data(), one.size(),
+                           consumed, samples) != micro_opus::OGG_OPUS_OK) {
+                ogg_drops = false;
+                break;
+            }
+            pos += consumed;
+            after += samples;
+        }
+        ogg_drops &= pos == stream.size() &&
+                     after == static_cast<size_t>(OGG_PACKETS - 1) * GROUP * FRAME_SIZE;
+    }
+    std::printf("OggOpusDecoder holding buffer failing on a resumed packet: %s\n",
+                ogg_drops ? "packet consumed, the rest decodes" : "FAILED");
+    return ok && no_alloc && drops && ogg_drops;
 }
 
 }  // namespace

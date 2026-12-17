@@ -178,13 +178,15 @@ int main() {
         check(null_input == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
               "null input => INPUT_INVALID");
         check(bytes_written == 0, "invalid call clears bytes_written");
-
         check(bytes_consumed == 0, "invalid call consumes nothing");
+
+        bytes_consumed = 7;
         auto empty_input =
             decoder.decode(packets[0].data(), 0, reinterpret_cast<uint8_t*>(out.data()),
                            out.size() * sizeof(int16_t), bytes_written, bytes_consumed);
         check(empty_input == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
               "empty input => INPUT_INVALID");
+        check(bytes_consumed == 0, "empty input consumes nothing");
     }
 
     // --- reset() preserves config and keeps decoding ---
