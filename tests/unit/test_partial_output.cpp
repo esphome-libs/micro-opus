@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -669,8 +670,10 @@ void test_packet_passed_again() {
           "a packet with another TOC => INPUT_INVALID, nothing written or consumed");
     check(decoder.get_pending_bytes() == pending, "refused calls leave the packet in flight");
 
-    // The rest from a copy at another address
+    // The rest from a copy at another address, with the original scrambled, so a decoder still
+    // reading the original would decode garbage
     const std::vector<uint8_t> moved = packet;
+    std::fill(packets[1].begin(), packets[1].end(), static_cast<uint8_t>(0xA5));
     for (int guard = 0; consumed == 0 && guard < 10; ++guard) {
         check(decoder.decode(moved.data(), moved.size(), out.data(), out.size(), written,
                              consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
@@ -744,8 +747,10 @@ void test_ogg_packet_left_in_input() {
         decode_stream(stream, frame_bytes * 3, 0, "whole-packet buffer");
 
     // Whole input at once (zero copy): every packet is decoded straight from the input. Each call
-    // gets a fresh copy of the unconsumed input, scrambled afterwards, so a decoder that kept a
-    // pointer into an earlier input would decode garbage.
+    // gets a fresh copy of the unconsumed input, scrambled afterwards and kept alive for the whole
+    // test (so no later copy can reuse its address), so a decoder that kept a pointer into an
+    // earlier input would decode garbage.
+    std::vector<std::vector<uint8_t>> retired;
     micro_opus::OggOpusDecoder decoder;
     std::vector<uint8_t> out(frame_bytes);
     std::vector<int16_t> pcm;
@@ -799,6 +804,7 @@ void test_ogg_packet_left_in_input() {
         auto result = decoder.decode(window.empty() ? nullptr : window.data(), window.size(),
                                      out.data(), out.size(), consumed, samples);
         std::fill(window.begin(), window.end(), static_cast<uint8_t>(0xA5));
+        retired.push_back(std::move(window));  // Alive, so no later window reuses its address
         if (result != micro_opus::OGG_OPUS_OK) {
             check(false, "left-in-input decode succeeds");
             return;
@@ -875,6 +881,7 @@ void test_ogg_packet_left_in_input() {
         auto result = mixed.decode(window.empty() ? nullptr : window.data(), window.size(),
                                    mixed_out.data(), mixed_out.size(), consumed, samples);
         std::fill(window.begin(), window.end(), static_cast<uint8_t>(0xA5));
+        retired.push_back(std::move(window));
         if (result != micro_opus::OGG_OPUS_OK) {
             check(false, "mixed chunking decode succeeds");
             return;

@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -546,16 +547,19 @@ void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int ou
     }
 }
 
-// OpusPacketDecoder::decode() from a fresh copy of the packet, scrambled after the call, so a
-// decoder that kept a pointer into an earlier call's input would decode garbage
+// OpusPacketDecoder::decode() from a fresh copy of the packet, scrambled after the call and kept
+// in retired (so no later copy reuses its address), so a decoder that kept a pointer into an
+// earlier call's input would decode garbage
 micro_opus::OpusPacketResult decode_from_copy(micro_opus::OpusPacketDecoder& decoder,
                                               const std::vector<uint8_t>& packet,
                                               std::vector<uint8_t>& out, size_t& written,
-                                              size_t& consumed) {
+                                              size_t& consumed,
+                                              std::vector<std::vector<uint8_t>>& retired) {
     std::vector<uint8_t> copy(packet);
     const micro_opus::OpusPacketResult result =
         decoder.decode(copy.data(), copy.size(), out.data(), out.size(), written, consumed);
     std::fill(copy.begin(), copy.end(), static_cast<uint8_t>(0xA5));
+    retired.push_back(std::move(copy));
     return result;
 }
 
@@ -571,18 +575,20 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
     auto run = [&](size_t buffer_bytes, std::vector<uint8_t>& pcm) {
         micro_opus::OpusPacketDecoder decoder(static_cast<uint32_t>(rate), out_channels);
         std::vector<uint8_t> out(buffer_bytes);
+        std::vector<std::vector<uint8_t>> retired;
         for (const std::vector<uint8_t>& packet : packets) {
             size_t written = 0;
             size_t consumed = 0;
-            if (decode_from_copy(decoder, packet, out, written, consumed) !=
+            if (decode_from_copy(decoder, packet, out, written, consumed, retired) !=
                 micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
                 // The same packet again, from a fresh copy (ignored once only held output is left)
-                if (guard > 10000 || decode_from_copy(decoder, packet, out, written, consumed) !=
-                                         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                if (guard > 10000 ||
+                    decode_from_copy(decoder, packet, out, written, consumed, retired) !=
+                        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                     return false;
                 }
                 pcm.insert(pcm.end(), out.begin(),
@@ -684,18 +690,20 @@ void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
     auto run = [&](size_t buffer_bytes, std::vector<uint8_t>& pcm) {
         micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, out_channels);
         std::vector<uint8_t> out(buffer_bytes);
+        std::vector<std::vector<uint8_t>> retired;
         for (const std::vector<uint8_t>& packet : padded) {
             size_t written = 0;
             size_t consumed = 0;
-            if (decode_from_copy(decoder, packet, out, written, consumed) !=
+            if (decode_from_copy(decoder, packet, out, written, consumed, retired) !=
                 micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 return false;
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
                 // The same packet again, from a fresh copy (ignored once only held output is left)
-                if (guard > 1000 || decode_from_copy(decoder, packet, out, written, consumed) !=
-                                        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+                if (guard > 1000 ||
+                    decode_from_copy(decoder, packet, out, written, consumed, retired) !=
+                        micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                     return false;
                 }
                 pcm.insert(pcm.end(), out.begin(),
