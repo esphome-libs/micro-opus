@@ -74,7 +74,7 @@ tests/qemu/run-qemu.sh                     # float build, run under QEMU, compar
 tests/qemu/run-qemu.sh --variant fixed     # fixed-point build
 tests/qemu/run-qemu.sh --no-build --timeout 900
 tests/qemu/run-qemu.sh --shards 1          # one QEMU process running every decode
-tests/qemu/run-qemu.sh --pseudostack-size 32768  # float at the smallest stereo decode size
+tests/qemu/run-qemu.sh --pseudostack-size 28672  # float at the smallest stereo decode size
 ```
 
 Each variant builds in `build/<variant>/` with its own `sdkconfig`, and later runs

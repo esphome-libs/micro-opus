@@ -1,9 +1,10 @@
 --- a/include/opus.h
 +++ b/include/opus.h
-@@ -544,6 +544,43 @@
+@@ -543,6 +543,44 @@
+     opus_int16 *pcm,
      int frame_size
  ) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(5);
-
++
 +/** microOpus extension: the number of 20 ms parts opus_decode_single_frame_part() decodes a frame
 +  * with this TOC in: 2 or 3 for a 40 or 60 ms SILK frame, otherwise 1 (the whole frame).
 +  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
@@ -12,22 +13,23 @@
 +OPUS_EXPORT int opus_decode_single_frame_parts(unsigned char toc);
 +
 +/** microOpus extension: as opus_decode_single_frame(), but a 40 or 60 ms SILK frame is decoded
-+  * 20 ms at a time, so \a pcm needs room for 20 ms only. Call once per part
++  * 20 ms at a time, so \a pcm needs room for 20 ms only. Call once per par
 +  * (opus_decode_single_frame_parts()), in order, with \a first_part set on the first call. Every
 +  * call for a frame must pass the same frame bytes (the buffer may move) and length, and no other
 +  * decode may run on the decoder until the frame is done. The concatenated output and the decoder
-+  * state after the last part match opus_decode() on the code 0 packet, except that floating-point
++  * state after the last part match opus_decode() on the code 0 packet, except that floating-poin
 +  * builds soft-clip each part on its own. A frame that isn't split is decoded whole, as by
 +  * opus_decode_single_frame(), on its one (first) call. A first part while a split frame is in
-+  * progress returns OPUS_BAD_ARG; OPUS_RESET_STATE abandons it. After an error the frame is
-+  * abandoned.
++  * progress returns OPUS_BAD_ARG. Argument errors (OPUS_BAD_ARG, OPUS_BUFFER_TOO_SMALL,
++  * OPUS_INVALID_PACKET) change nothing, so a split frame in progress stays in progress and the
++  * call can be retried; a decoding error abandons the frame, as does OPUS_RESET_STATE.
 +  * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
 +  * @param [in] toc <tt>unsigned char</tt>: The packet's TOC byte
 +  * @param [in] frame <tt>char*</tt>: The frame's bytes, without TOC or length header
 +  * @param [in] len <tt>opus_int32</tt>: Number of bytes in the frame (0 to 1275)
 +  * @param [in] first_part <tt>int</tt>: 1 on the frame's first call, 0 on the others
 +  * @param [out] pcm <tt>opus_int16*</tt>: Output signal (interleaved if 2 channels)
-+  * @param [in] frame_size Number of samples per channel of available space in \a pcm; at least
++  * @param [in] frame_size Number of samples per channel of available space in \a pcm; at leas
 +  *  20 ms for a split frame, the whole frame otherwise
 +  * @returns Number of decoded samples per channel or @ref opus_errorcodes
 +  */
@@ -40,10 +42,9 @@
 +    opus_int16 *pcm,
 +    int frame_size
 +) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(6);
-+
+
  /** Decode an Opus packet.
    * @param [in] st <tt>OpusDecoder*</tt>: Decoder state
-   * @param [in] data <tt>char*</tt>: Input payload. Use a NULL pointer to indicate packet loss
 --- a/src/opus_decoder.c
 +++ b/src/opus_decoder.c
 @@ -91,6 +91,22 @@
@@ -139,7 +140,7 @@
 +}
 +
 +/* Learn the frame's redundancy before the first part's output is final: once the first SILK
-+   frame is decoded, read the SILK frames still to come from a copy of the range decoder without
++   frame is decoded, read the SILK frames still to come from a copy of the range decoder withou
 +   decoding them (silk_Skip_Frames(), silk_skip_frames.patch), then the redundancy bits */
 +static void silk_part_read_ahead(OpusDecoder *st, void *silk_dec)
 +{

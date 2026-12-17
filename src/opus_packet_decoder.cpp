@@ -33,6 +33,10 @@ namespace {
 // RFC 6716 3.2.5: at most 48 frames per packet
 constexpr int MAX_FRAMES_PER_PACKET = 48;
 
+// TOC bits kept when a packet is rewritten as code 0: the configuration and the stereo flag, with
+// the frame-count code (the low two bits) cleared
+constexpr uint8_t TOC_CODE_0_MASK = 0xFCU;
+
 // conceal_loss() works in 20 ms units (50 per second). libopus conceals only multiples of
 // 2.5 ms (400 per second), the shortest Opus frame.
 constexpr uint32_t PLC_UNITS_PER_SECOND = 50U;
@@ -247,7 +251,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
             return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
         }
         if (count == 1) {
-            this->packet_copy_[0] = static_cast<uint8_t>(toc & 0xFCU);
+            this->packet_copy_[0] = static_cast<uint8_t>(toc & TOC_CODE_0_MASK);
             std::memcpy(this->packet_copy_ + 1, frames[0], static_cast<size_t>(frame_sizes[0]));
         } else {
             std::memcpy(this->packet_copy_, input, input_len);

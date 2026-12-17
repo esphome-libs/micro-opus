@@ -120,15 +120,18 @@ class Pair {
 public:
     // channels is the decoders' output channel count; the stream is stereo, so mono output
     // exercises libopus's downmix (and, in floating point, conversion and soft clipping of it)
-    explicit Pair(int gain_q8 = 0, int channels = CHANNELS)
+    // rate is the decoders' output rate (the stream is coded at 48 kHz)
+    explicit Pair(int gain_q8 = 0, int channels = CHANNELS, opus_int32 rate = SAMPLE_RATE)
         // Loud output can differ per part where floating point soft-clips
-        : channels_(static_cast<size_t>(channels)), parts_may_clip_(gain_q8 > 0 && float_build()) {
+        : channels_(static_cast<size_t>(channels)),
+          rate_(rate),
+          parts_may_clip_(gain_q8 > 0 && float_build()) {
         int err_a = 0;
         int err_b = 0;
         int err_c = 0;
-        whole_ = opus_decoder_create(SAMPLE_RATE, channels, &err_a);
-        single_ = opus_decoder_create(SAMPLE_RATE, channels, &err_b);
-        parts_ = opus_decoder_create(SAMPLE_RATE, channels, &err_c);
+        whole_ = opus_decoder_create(rate, channels, &err_a);
+        single_ = opus_decoder_create(rate, channels, &err_b);
+        parts_ = opus_decoder_create(rate, channels, &err_c);
         check(err_a == OPUS_OK && err_b == OPUS_OK && err_c == OPUS_OK, "decoders created");
         // OPUS_SET_GAIN casts C-style inside the vendored libopus macro (opus_defines.h)
 #pragma GCC diagnostic push
@@ -188,7 +191,7 @@ public:
         std::vector<int16_t> pcm_parts(pcm_whole.size(), 0);
         int total = 0;
         for (int part = 0; part < parts; ++part) {
-            const int room = (parts > 1) ? SAMPLE_RATE / 50 : frame_size;
+            const int room = (parts > 1) ? static_cast<int>(rate_ / 50) : frame_size;
             const int got = opus_decode_single_frame_part(
                 parts_, toc, frame, len, part == 0 ? 1 : 0,
                 pcm_parts.data() + static_cast<size_t>(total) * channels_, room);
@@ -258,6 +261,7 @@ public:
 
 private:
     size_t channels_ = CHANNELS;
+    opus_int32 rate_ = SAMPLE_RATE;
     OpusDecoder* whole_ = nullptr;
     OpusDecoder* single_ = nullptr;
     OpusDecoder* parts_ = nullptr;
@@ -440,9 +444,9 @@ struct SequenceCounts {
 
 SequenceCounts decode_sequence(const std::vector<std::vector<uint8_t>>& packets,
                                const std::vector<size_t>& order, int out_channels,
-                               size_t lose_every, const char* label) {
+                               size_t lose_every, const char* label, opus_int32 rate) {
     SequenceCounts counts;
-    Pair pair(0, out_channels);
+    Pair pair(0, out_channels, rate);
     int prev_mode = 0;
     for (size_t i = 0; i < order.size(); ++i) {
         const std::vector<uint8_t>& pkt = packets[order[i]];
@@ -480,14 +484,16 @@ SequenceCounts decode_sequence(const std::vector<std::vector<uint8_t>>& packets,
 // Two spliced orders reach what the encoder never makes: CELT straight into a SILK frame without
 // redundancy (the transition fade), and the SILK -> CELT hand-off frame straight into the next
 // split SILK frame (a SILK frame after one that ended with redundancy).
-void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int out_channels) {
-    std::printf("Mode switches with 40/60 ms SILK, %s output\n",
-                out_channels == 1 ? "mono" : "stereo");
+void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int out_channels,
+                        opus_int32 rate) {
+    std::printf("Mode switches with 40/60 ms SILK, %s output at %d Hz\n",
+                out_channels == 1 ? "mono" : "stereo", static_cast<int>(rate));
     std::vector<size_t> all(packets.size());
     for (size_t i = 0; i < all.size(); ++i) {
         all[i] = i;
     }
-    const SequenceCounts counts = decode_sequence(packets, all, out_channels, 7, "mode switches");
+    const SequenceCounts counts =
+        decode_sequence(packets, all, out_channels, 7, "mode switches", rate);
     check(counts.after_celt > 0, "mode switches: a split SILK frame follows CELT");
     check(counts.after_hybrid > 0, "mode switches: a split SILK frame follows hybrid");
     check(counts.split_frames > 10, "mode switches: many frames split");
@@ -513,7 +519,7 @@ void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int ou
     check(celt < packets.size() && steady < packets.size(), "splice: packets found");
     if (celt < packets.size() && steady < packets.size()) {
         decode_sequence(packets, {celt, steady, steady + 1}, out_channels, 0,
-                        "splice, CELT -> SILK without redundancy");
+                        "splice, CELT -> SILK without redundancy", rate);
     }
 
     // Splice: the SILK frame that hands off to CELT (split SILK followed by CELT), then the next
@@ -535,7 +541,7 @@ void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int ou
     check(handoff < packets.size() && next_silk < packets.size(), "splice: hand-off found");
     if (handoff < packets.size() && next_silk < packets.size()) {
         decode_sequence(packets, {handoff, next_silk}, out_channels, 0,
-                        "splice, SILK -> CELT hand-off then SILK");
+                        "splice, SILK -> CELT hand-off then SILK", rate);
     }
 }
 
@@ -543,12 +549,13 @@ void test_mode_switches(const std::vector<std::vector<uint8_t>>& packets, int ou
 // SILK frames decode in 20 ms units, some through the holding buffer and across calls) must give
 // the bytes a whole-packet buffer gives
 void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
-                               uint8_t out_channels) {
-    std::printf("OpusPacketDecoder, mode switches, %s output\n",
-                out_channels == 1 ? "mono" : "stereo");
+                               uint8_t out_channels, opus_int32 rate) {
+    std::printf("OpusPacketDecoder, mode switches, %s output at %d Hz\n",
+                out_channels == 1 ? "mono" : "stereo", static_cast<int>(rate));
     const size_t frame_bytes = static_cast<size_t>(out_channels) * sizeof(int16_t);
+    const size_t ms = static_cast<size_t>(rate) / 1000;  // Samples per millisecond
     auto run = [&](size_t buffer_bytes, std::vector<uint8_t>& pcm) {
-        micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, out_channels);
+        micro_opus::OpusPacketDecoder decoder(static_cast<uint32_t>(rate), out_channels);
         std::vector<uint8_t> out(buffer_bytes);
         for (const std::vector<uint8_t>& packet : packets) {
             size_t written = 0;
@@ -569,9 +576,9 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
         return true;
     };
     std::vector<uint8_t> reference;
-    check(run(static_cast<size_t>(5760) * frame_bytes, reference), "whole-packet buffer decodes");
+    check(run(120 * ms * frame_bytes, reference), "whole-packet buffer decodes");
     // 10 ms, 25 ms (part of a 20 ms unit left over each call), one 20 ms unit, and 4 frames
-    const size_t sizes[] = {480 * frame_bytes, 1200 * frame_bytes, 960 * frame_bytes,
+    const size_t sizes[] = {10 * ms * frame_bytes, 25 * ms * frame_bytes, 20 * ms * frame_bytes,
                             4 * frame_bytes};
     for (const size_t buffer_bytes : sizes) {
         std::vector<uint8_t> pcm;
@@ -774,10 +781,14 @@ int main() {
         test_config(config, 1);
     }
     const std::vector<std::vector<uint8_t>> switches = encode_mode_switch_stream();
-    test_mode_switches(switches, 2);
-    test_mode_switches(switches, 1);
-    test_packet_decoder_parts(switches, 2);
-    test_packet_decoder_parts(switches, 1);
+    // Every output rate: the fades and SILK's resampling depend on it
+    const opus_int32 rates[] = {48000, 24000, 16000, 12000, 8000};
+    for (const opus_int32 rate : rates) {
+        test_mode_switches(switches, 2, rate);
+        test_mode_switches(switches, 1, rate);
+        test_packet_decoder_parts(switches, 2, rate);
+        test_packet_decoder_parts(switches, 1, rate);
+    }
     test_corrupt_split_frames(switches);
     test_padded_single_frame(switches, 2);
     test_padded_single_frame(switches, 1);
