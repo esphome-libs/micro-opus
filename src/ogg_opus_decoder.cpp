@@ -517,6 +517,7 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     packet_in_flight_ = true;
     flight_needs_packet_ = units_from != nullptr;
     flight_packet_len_ = packet_len;
+    flight_packet_toc_ = packet_data[0];
     return emit_audio(first_piece_bytes, units_from, packet_len, output, output_size,
                       samples_decoded);
 }
@@ -646,6 +647,13 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
         OpusPacketResult packet_result =
             packet_decoder_->decode(packet, packet != nullptr ? packet_len : 0, output + written,
                                     usable - written, pulled_bytes, consumed);
+        if (packet_result == OPUS_PACKET_DECODER_ERROR_INPUT_INVALID && consumed == 0 &&
+            packet_decoder_->get_pending_bytes() > 0) {
+            // A refused re-feed (it comes before any output of this call): the packet stays in
+            // flight, nothing written, and decode() consumes nothing
+            samples_decoded = 0;
+            return OGG_OPUS_INPUT_INVALID;
+        }
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
             packet_in_flight_ = false;
             flight_needs_packet_ = false;
@@ -753,6 +761,7 @@ void OggOpusDecoder::reset() {
     flight_in_input_ = false;
     flight_packet_ = nullptr;
     flight_packet_len_ = 0;
+    flight_packet_toc_ = 0;
     window_lo_ = 0;
     window_hi_ = 0;
     window_pos_ = 0;
@@ -853,9 +862,11 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         if (flight_needs_packet_) {
             if (!flight_in_input_) {
                 packet = flight_packet_;
-            } else if (input != nullptr && input_len >= flight_packet_len_) {
+            } else if (input != nullptr && input_len >= flight_packet_len_ &&
+                       input[0] == flight_packet_toc_) {
                 packet = input;  // The packet's bytes, left unconsumed at the start of the input
             } else {
+                // Not the packet's bytes: refused, consuming nothing, the packet still in flight
                 return OGG_OPUS_INPUT_INVALID;
             }
         }

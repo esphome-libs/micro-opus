@@ -185,6 +185,20 @@ enum OggOpusResult : int8_t {
  *     }
  *     // else: samples == 0 means need more input data
  *
+ *     // Advance only by what was consumed: a packet still being output stays in the input
+ *     input_ptr += consumed;
+ *     input_len -= consumed;
+ * }
+ *
+ * // At the end of the input, write what is still pending
+ * while (decoder.get_pending_samples() > 0) {
+ *     size_t consumed, samples;
+ *     if (decoder.decode(input_len > 0 ? input_ptr : nullptr, input_len,
+ *                        reinterpret_cast<uint8_t*>(pcm_buffer), sizeof(pcm_buffer),
+ *                        consumed, samples) != 0) {
+ *         break;
+ *     }
+ *     process_audio(pcm_buffer, samples);
  *     input_ptr += consumed;
  *     input_len -= consumed;
  * }
@@ -235,11 +249,13 @@ public:
      * fit and the rest stays pending. While get_pending_samples() is nonzero, decode() outputs
      * more of that packet and reads no new packet. Its bytes are not copied: when they are in
      * your input, they stay unconsumed (bytes_consumed stops at the packet's start) until the
-     * packet is decoded, so keep passing your unconsumed input, as after any call, and it is read
-     * from there. After the last input, keep calling, with what is left of the input (nullptr
-     * and input_len 0 once it is all consumed), until get_pending_samples() is 0, or the end of
-     * the stream is lost. A call that needs the packet's bytes and doesn't get them returns
-     * OGG_OPUS_INPUT_INVALID, consuming nothing.
+     * packet is decoded, so keep passing all of your unconsumed input, as after any call, and it
+     * is read from there. Pass at least what you passed before, less bytes_consumed: a prefix
+     * shorter than the packet won't do. After the last input, keep calling, with what is left of
+     * the input (nullptr and input_len 0 once it is all consumed), until get_pending_samples() is
+     * 0, or the end of the stream is lost. A call that needs the packet's bytes and doesn't get
+     * them (too few bytes, or not starting with the packet) returns OGG_OPUS_INPUT_INVALID,
+     * consuming nothing, with the packet still in flight.
      *
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
@@ -574,6 +590,9 @@ private:
     // the start of the caller's input, left unconsumed until the packet no longer needs them
     bool flight_needs_packet_{false};
     bool flight_in_input_{false};
+
+    // TOC byte of the packet in flight, checked against the input that should start with it
+    uint8_t flight_packet_toc_{0};
 
     // The backend for the current stream is set up (decode() does it once the headers are parsed,
     // retrying until it succeeds). Separate from the backend pointers, which survive reset().

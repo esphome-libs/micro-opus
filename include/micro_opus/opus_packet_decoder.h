@@ -47,10 +47,13 @@ namespace micro_opus {
 
 /// @brief Result codes for OpusPacketDecoder operations
 ///
-/// Non-negative values (>= 0) indicate success, negative values indicate errors. One error,
-/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL, is recoverable: retry with a buffer of at
-/// least PcmFormat::min_output_bytes(). Any other error leaves the decoder usable for the next
-/// packet but discards the current one.
+/// Non-negative values (>= 0) indicate success, negative values indicate errors. Two errors keep
+/// the current packet: OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (retry with a buffer of
+/// at least PcmFormat::min_output_bytes()) and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID. The latter
+/// also refuses a packet passed again in place of one still in flight (no packet, or another
+/// length or TOC; see decode()): that packet stays in flight, and every later packet is refused
+/// the same way until it is passed again or reset() gives it up. Any other error leaves the
+/// decoder usable for the next packet but discards the current one.
 ///
 /// decode() reports through bytes_consumed whether the packet is done with: on an error that
 /// discards it, bytes_consumed is the packet's length, as for a packet fully decoded; on one the
