@@ -205,7 +205,7 @@ Multistream streams (more than two channels, or any channel mapping family other
 | Pseudostack | 57,344 bytes (fixed-point) / 120,000 (floating-point) per thread by default | Working memory during encode/decode; see [Pseudostack Sizing](#pseudostack-sizing) |
 | Encoder/decoder state | ~15-50KB per instance | Plus shared tables |
 | Task stack | ~4KB beyond the task's own use | ~20KB for a floating-point encoder that uses SILK or hybrid mode |
-| Pending output | Up to one Opus frame + one packet | The frame when the space left in the output buffer can't hold the next Opus frame; the packet when some frames of a multi-frame packet are left for later calls (see [Small Output Buffers](#small-output-buffers)) |
+| Pending output | Up to 20 ms of audio + one packet | The unit (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame) when the space left in the output buffer can't hold the next one; the packet when some of its units are left for later calls (see [Small Output Buffers](#small-output-buffers)) |
 
 Both decoders allocate on first use and keep their memory until destroyed. `reset()` reuses it for the next stream, even one with a different channel count or layout, so decoding another stream of the same kind allocates nothing; memory grows only when a stream needs more than any before it, and then stays at that size (a stream with many multistream channels keeps its larger state after `reset()`). Destroy the decoder to free it.
 
@@ -216,7 +216,7 @@ Both decoders allocate on first use and keep their memory until destroyed. `rese
 | Use | Fixed-point | Floating-point |
 | --- | ----------- | -------------- |
 | Decode to mono output | 16384 | 24576 |
-| Decode to mono or stereo output | 16384 | 32768 |
+| Decode to mono or stereo output | 16384 | 28672 |
 | Decode a whole 120 ms packet in one call (the fast path, below) | 16384 | 69632 |
 | Decode through the multistream API | 40960 | 69632 |
 | Encode mono, frames of 20 ms or less | 32768 | 36864 |
@@ -227,8 +227,8 @@ Both decoders allocate on first use and keep their memory until destroyed. `rese
 
 - Encoding and decoding on the same thread share one pseudostack: size it for the larger of the two, not their sum. Each thread that calls Opus gets its own.
 - The defaults (57344 fixed-point, 120000 floating-point) cover every row except fixed-point multistream encoding with frames over 20 ms.
-- Both decoders decode channel mapping family 0 streams (mono and stereo) through `OpusPacketDecoder`, which has two paths. Other streams, mono and stereo ones included, go through the multistream API and need its row, in alloca mode too. When a packet fits the output buffer, its fast path decodes it in one Opus call; it is used in fixed point always, and in floating point only with a pseudostack of at least the fast-path row (69632). Alloca mode has no pseudostack to compare, so floating point there never takes the fast path, and the decode rows size the task stack for family 0 streams. Otherwise, and whenever the packet doesn't fit, it decodes one Opus frame at a time, straight into the output buffer. In floating point that halves what decoding needs, so the decode rows above hold whatever the size of the output buffer. Audio beyond full scale can then differ slightly from a whole-packet decode, as each frame is soft-clipped on its own.
-- 24576 is the smallest floating-point size and only decodes to mono output: stereo output at 48 kHz needs 32768. It is too small for any encoding.
+- Both decoders decode channel mapping family 0 streams (mono and stereo) through `OpusPacketDecoder`, which has two paths. Other streams, mono and stereo ones included, go through the multistream API and need its row, in alloca mode too. When a packet fits the output buffer, its fast path decodes it in one Opus call; it is used in fixed point always, and in floating point only with a pseudostack of at least the fast-path row (69632). Alloca mode has no pseudostack to compare, so floating point there never takes the fast path, and the decode rows size the task stack for family 0 streams. Otherwise, and whenever the packet doesn't fit, it decodes one unit of at most 20 ms at a time (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame), straight into the output buffer. In floating point that keeps decoding to what a 20 ms frame needs, so the decode rows above hold whatever the size of the output buffer. Audio beyond full scale can then differ slightly from a whole-packet decode, as each unit is soft-clipped on its own.
+- 24576 is the smallest floating-point size and only decodes to mono output: stereo output at 48 kHz needs 28672. It is too small for any encoding.
 - Opus does not bounds-check the pseudostack: too small a size corrupts memory instead of failing.
 - `OggOpusDecoder` guards the multistream row. A stream whose channel mapping family is not 0 decodes through the multistream API, even a mono or stereo one. With a pseudostack below that row's size, `decode()` rejects such a stream at its OpusHead with `OGG_OPUS_INPUT_INVALID`, before any audio, and keeps returning that error without consuming input until `reset()`. Family 0 mono and stereo streams are unaffected, so 16384 (fixed-point) decodes them and safely refuses the rest. The alloca mode has no pseudostack and is not checked. Direct calls to the libopus multistream API are not guarded.
 
