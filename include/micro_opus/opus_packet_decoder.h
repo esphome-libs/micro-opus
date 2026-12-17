@@ -47,16 +47,16 @@ namespace micro_opus {
 
 /// @brief Result codes for OpusPacketDecoder operations
 ///
-/// Non-negative values (>= 0) indicate success, negative values indicate errors. Three errors keep
-/// the current packet (bytes_consumed 0), so the same call can be retried:
-/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (with a buffer of at least
-/// PcmFormat::min_output_bytes()), OPUS_PACKET_DECODER_ERROR_INPUT_INVALID, and
-/// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state. INPUT_INVALID also refuses
-/// a packet passed again in place of one still in flight (no packet, or another length or TOC;
-/// see decode()): that packet stays in flight, and every later packet is refused the same way
-/// until it is passed again or reset() gives it up. Any other error discards the current packet
-/// (bytes_consumed is its length, as for a packet fully decoded) and leaves the decoder usable for
-/// the next one.
+/// Non-negative values (>= 0) indicate success, negative values indicate errors. Three errors
+/// consume nothing (bytes_consumed 0) and keep the current packet:
+/// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (retry with a buffer of at least
+/// PcmFormat::min_output_bytes()), OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder
+/// state (retry the same call), and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID (the arguments must
+/// change: repeating the call repeats the error). INPUT_INVALID also refuses a packet passed again
+/// in place of one still in flight (no packet, or another length or TOC; see decode()): pass that
+/// packet again, or reset() to give it up; until then every later packet is refused the same way.
+/// Any other error discards the current packet (bytes_consumed is its length, as for a packet
+/// fully decoded) and leaves the decoder usable for the next one.
 ///
 /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
 /// audio) can be retried with the same packet. For the holding buffer of a packet decoded across
@@ -304,8 +304,9 @@ public:
     /// interleaved in channel order.
     ///
     /// If the packet does not fit in the output buffer, the call writes as many whole frames as fit
-    /// and the rest stays pending, and bytes_consumed is 0: pass the same packet again (the same
-    /// bytes; it may have moved) and each call writes more of it. The decoder keeps no copy, so
+    /// and the rest stays pending. While units of the packet are left to decode, bytes_consumed is
+    /// 0: pass the same packet again (the same bytes; it may have moved) and each call writes more
+    /// of it. The decoder keeps no copy, so
     /// the packet's bytes must stay available until bytes_consumed is nonzero. A different packet
     /// in its place is refused with OPUS_PACKET_DECODER_ERROR_INPUT_INVALID when its length or TOC
     /// byte differs; other differences can't be detected and corrupt the audio.
