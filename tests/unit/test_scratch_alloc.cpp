@@ -142,13 +142,14 @@ Pcm tone(int channels, int samples, int start) {
 
 // Packets to test with, all encoded before any failure is injected
 struct Packets {
-    std::vector<Bytes> stereo;  // 20 ms stereo packets
-    Bytes stereo_60ms;          // Three 20 ms frames in one packet
-    Bytes with_extension;       // stereo[0] as a code 3 packet whose padding holds an extension
-    Bytes multistream;          // One 20 ms packet of the MS_* layout below
-    Bytes ogg_stereo;           // Ogg Opus stream of `stereo`
-    Bytes ogg_stereo_60ms;      // Ogg Opus stream of 60 ms stereo packets
-    Bytes ogg_multistream;      // Ogg Opus 3-channel (family 1) stream
+    std::vector<Bytes> stereo;     // 20 ms stereo packets
+    Bytes stereo_60ms;             // Three 20 ms frames in one packet
+    Bytes with_extension;          // stereo[0] as a code 3 packet whose padding holds an extension
+    Bytes multistream;             // One 20 ms packet of the MS_* layout below
+    Bytes ogg_stereo;              // Ogg Opus stream of `stereo`
+    Bytes ogg_stereo_60ms;         // Ogg Opus stream of 60 ms stereo packets
+    Bytes ogg_multistream;         // Ogg Opus 3-channel (family 1) stream
+    std::vector<Bytes> silk_60ms;  // Mono 60 ms SILK packets: one frame, decoded in 20 ms parts
 };
 
 constexpr int MS_CHANNELS = 3;
@@ -176,6 +177,36 @@ bool encode_stereo(int count, int frame_size, std::vector<Bytes>& out) {
     }
     opus_encoder_destroy(enc);
     return true;
+}
+
+// `count` mono 60 ms SILK-only packets, each one frame that opus_decode_single_frame_part()
+// splits into three 20 ms parts; false on failure, or if the encoder chose another mode
+bool encode_silk_60ms(int count, std::vector<Bytes>& out) {
+    int err = 0;
+    OpusEncoder* enc = opus_encoder_create(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP, &err);
+    if (enc == nullptr || err != OPUS_OK) {
+        return false;
+    }
+    // Raw requests: the OPUS_SET_* helper macros cast C-style. Wideband speech at a low bitrate
+    // keeps the encoder in SILK.
+    bool ok =
+        opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH_REQUEST, opus_int32{OPUS_BANDWIDTH_WIDEBAND}) ==
+            OPUS_OK &&
+        opus_encoder_ctl(enc, OPUS_SET_SIGNAL_REQUEST, opus_int32{OPUS_SIGNAL_VOICE}) == OPUS_OK &&
+        opus_encoder_ctl(enc, OPUS_SET_BITRATE_REQUEST, opus_int32{12000}) == OPUS_OK;
+    constexpr int SAMPLES = FRAME_SIZE * 3;
+    Bytes buffer(4000);
+    for (int p = 0; ok && p < count; ++p) {
+        const Pcm pcm = tone(1, SAMPLES, p * SAMPLES);
+        const int len = opus_encode(enc, pcm.data(), SAMPLES, buffer.data(),
+                                    static_cast<opus_int32>(buffer.size()));
+        ok = len > 0 && (buffer[0] & 0x03) == 0 && opus_decode_single_frame_parts(buffer[0]) == 3;
+        if (ok) {
+            out.emplace_back(buffer.begin(), buffer.begin() + len);
+        }
+    }
+    opus_encoder_destroy(enc);
+    return ok;
 }
 
 // An Ogg Opus stream of the packets, one per page, each `packet_samples` long
@@ -254,6 +285,10 @@ bool make_packets(Packets& out) {
     }
     opus_multistream_encoder_destroy(ms_enc);
     out.multistream = ms_packets[0];
+
+    if (!encode_silk_60ms(2, out.silk_60ms)) {
+        return false;
+    }
 
     out.ogg_stereo = make_ogg(make_opus_head_family0(2, PRE_SKIP), out.stereo, FRAME_SIZE);
     out.ogg_stereo_60ms = make_ogg(make_opus_head_family0(2, PRE_SKIP), packets_60ms, SAMPLES_60MS);
@@ -765,6 +800,181 @@ bool test_raw_libopus(const Packets& packets) {
     return ok;
 }
 
+// Output already decoded into the holding buffer is only copied out, so it drains with every
+// pseudostack allocation failing, in both decoders. And concealment whose holding buffer fails
+// conceals nothing: the retry matches a decoder that never failed.
+bool test_held_output(const Packets& packets) {
+    std::printf("Held output and concealment's holding buffer\n");
+    const Bytes& packet = packets.stereo[0];
+    constexpr size_t HALF_FRAME = STEREO_FRAME_BYTES / 2;
+    size_t written = 0;
+    size_t consumed = 0;
+
+    // OpusPacketDecoder: a 20 ms packet through half a frame, the rest held
+    micro_opus::OpusPacketDecoder reference(SAMPLE_RATE, 2);
+    Bytes ref_first(STEREO_FRAME_BYTES);
+    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, 2);
+    Bytes got(STEREO_FRAME_BYTES);
+    if (reference.decode(packet.data(), packet.size(), ref_first.data(), ref_first.size(), written,
+                         consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        decoder.decode(packet.data(), packet.size(), got.data(), HALF_FRAME, written, consumed) !=
+            micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        written != HALF_FRAME || consumed != packet.size() ||
+        decoder.get_pending_bytes() != HALF_FRAME) {
+        std::printf("  ERROR: could not leave half a frame held\n");
+        return false;
+    }
+    const bool drained = with_fresh_pseudostack([&] {
+        micro_opus_fail_scratch_allocations = ALWAYS_FAIL;
+        const micro_opus::OpusPacketResult result =
+            decoder.decode(nullptr, 0, got.data() + HALF_FRAME, HALF_FRAME, written, consumed);
+        if (!check_attempts("OpusPacketDecoder held output", ALWAYS_FAIL, 0)) {
+            return false;
+        }
+        if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written != HALF_FRAME) {
+            std::printf("  ERROR: draining held output returned %d, wrote %zu\n", result, written);
+            return false;
+        }
+        return true;
+    });
+    if (!drained || got != ref_first) {
+        std::printf("  ERROR: OpusPacketDecoder held output failed or differs\n");
+        return false;
+    }
+
+    // OggOpusDecoder: the same, from the first audio packet of a stream
+    OggFeed feed(packets.ogg_stereo, 2, FRAME_SIZE / 2);
+    if (!feed.run([&feed] { return !feed.pcm().empty(); }) ||
+        feed.decoder().get_pending_samples() == 0) {
+        std::printf("  ERROR: could not leave Ogg output held\n");
+        return false;
+    }
+    const size_t before = feed.pcm().size();
+    const bool ogg_drained = with_fresh_pseudostack([&] {
+        micro_opus_fail_scratch_allocations = ALWAYS_FAIL;
+        const bool stepped = feed.step();
+        return check_attempts("OggOpusDecoder held output", ALWAYS_FAIL, 0) && stepped &&
+               feed.failures() == 0 && feed.pcm().size() > before &&
+               feed.decoder().get_pending_samples() == 0;
+    });
+    if (!ogg_drained) {
+        std::printf("  ERROR: OggOpusDecoder held output did not drain\n");
+        return false;
+    }
+
+    // Concealment of 40 ms into 30 ms: the first 20 ms fits, the second needs the holding buffer
+    constexpr size_t PLC_SAMPLES = static_cast<size_t>(FRAME_SIZE) * 2;
+    Bytes ref_plc(STEREO_FRAME_BYTES * 2);
+    if (reference.conceal_loss(ref_plc.data(), ref_plc.size(), PLC_SAMPLES, written) !=
+            micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        written != ref_plc.size()) {
+        std::printf("  ERROR: reference concealment failed\n");
+        return false;
+    }
+    micro_opus::OpusPacketDecoder plc_decoder(SAMPLE_RATE, 2);
+    Bytes plc(ref_plc.size());
+    const size_t first_call = STEREO_FRAME_BYTES + HALF_FRAME;
+    if (plc_decoder.decode(packet.data(), packet.size(), got.data(), got.size(), written,
+                           consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
+        std::printf("  ERROR: could not decode the packet before the loss\n");
+        return false;
+    }
+    micro_opus::test_hooks::fail_decoder_allocations = 1;
+    micro_opus::OpusPacketResult result =
+        plc_decoder.conceal_loss(plc.data(), first_call, PLC_SAMPLES, written);
+    const int hold_attempts = 1 - micro_opus::test_hooks::fail_decoder_allocations;
+    micro_opus::test_hooks::fail_decoder_allocations = 0;
+    if (result != micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED || written != 0 ||
+        hold_attempts != 1 || plc_decoder.get_pending_bytes() != 0) {
+        std::printf("  ERROR: failed concealment returned %d, wrote %zu, pending %zu\n", result,
+                    written, plc_decoder.get_pending_bytes());
+        return false;
+    }
+    result = plc_decoder.conceal_loss(plc.data(), first_call, PLC_SAMPLES, written);
+    size_t drained_bytes = 0;
+    if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written != first_call ||
+        plc_decoder.decode(nullptr, 0, plc.data() + first_call, plc.size() - first_call,
+                           drained_bytes, consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        first_call + drained_bytes != plc.size() || plc != ref_plc) {
+        std::printf("  ERROR: retried concealment failed or differs from the reference\n");
+        return false;
+    }
+    std::printf("  ok\n");
+    return true;
+}
+
+// A 60 ms SILK frame decoded 20 ms at a time. The first part fails, then a continuation part
+// fails on a fresh pseudostack (as after the decoder moves to another thread mid-frame); each
+// changes nothing, so the retried parts, and the whole packet after the frame, match a twin
+// decoder that never failed.
+bool test_split_silk_frame(const Packets& packets) {
+    std::printf("Split 60 ms SILK frame (opus_decode_single_frame_part)\n");
+    int err[2] = {0, 0};
+    OpusDecoder* dec[2] = {opus_decoder_create(SAMPLE_RATE, 1, &err[0]),
+                           opus_decoder_create(SAMPLE_RATE, 1, &err[1])};
+    bool ok = err[0] == OPUS_OK && err[1] == OPUS_OK;
+    if (!ok) {
+        std::printf("  ERROR: could not create the decoders\n");
+    }
+
+    const Bytes& packet = packets.silk_60ms[0];
+    const unsigned char toc = packet[0];
+    const auto frame_len = static_cast<opus_int32>(packet.size() - 1);
+    Pcm pcm[2] = {Pcm(FRAME_SIZE), Pcm(FRAME_SIZE)};
+    auto decode_part = [&](int i, int part) {
+        return opus_decode_single_frame_part(dec[i], toc, packet.data() + 1, frame_len,
+                                             part == 0 ? 1 : 0, pcm[i].data(), FRAME_SIZE);
+    };
+    // Decodes `part` on both decoders, the first after a call with every allocation failing
+    auto run_part = [&](int part, bool inject) {
+        int result = 0;
+        if (inject) {
+            micro_opus_fail_scratch_allocations = ALWAYS_FAIL;
+            result = decode_part(0, part);
+            const int expected = HAS_PSEUDOSTACK ? OPUS_ALLOC_FAIL : FRAME_SIZE;
+            if (!check_attempts("opus_decode_single_frame_part", ALWAYS_FAIL, 1)) {
+                return false;
+            }
+            if (result != expected) {
+                std::printf("  ERROR: part %d with failures injected returned %d, expected %d\n",
+                            part + 1, result, expected);
+                return false;
+            }
+        }
+        if (!inject || HAS_PSEUDOSTACK) {
+            result = decode_part(0, part);  // Without a pseudostack, the call above decoded it
+        }
+        const int twin = decode_part(1, part);
+        if (result != FRAME_SIZE || twin != FRAME_SIZE || pcm[0] != pcm[1]) {
+            std::printf("  ERROR: part %d: %d and %d samples, %s\n", part + 1, result, twin,
+                        pcm[0] == pcm[1] ? "same PCM" : "PCM differs from the twin");
+            return false;
+        }
+        return true;
+    };
+
+    ok = ok && with_fresh_pseudostack([&] { return run_part(0, true); });
+    ok = ok && with_fresh_pseudostack([&] { return run_part(1, true) && run_part(2, false); });
+    if (ok) {
+        const Bytes& next = packets.silk_60ms[1];
+        constexpr int SAMPLES = FRAME_SIZE * 3;
+        Pcm whole[2] = {Pcm(SAMPLES), Pcm(SAMPLES)};
+        int results[2] = {0, 0};
+        for (int i = 0; i < 2; ++i) {
+            results[i] = opus_decode(dec[i], next.data(), static_cast<opus_int32>(next.size()),
+                                     whole[i].data(), SAMPLES, 0);
+        }
+        ok = results[0] == SAMPLES && results[1] == SAMPLES && whole[0] == whole[1];
+        if (!ok) {
+            std::printf("  ERROR: the packet after the split frame differs from the twin\n");
+        }
+    }
+    opus_decoder_destroy(dec[0]);
+    opus_decoder_destroy(dec[1]);
+    std::printf(ok ? "  ok\n" : "  ERROR: split frame checks failed\n");
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -782,6 +992,8 @@ int main() {
                           false) &&
          ok;
     ok = test_raw_libopus(packets) && ok;
+    ok = test_split_silk_frame(packets) && ok;
+    ok = test_held_output(packets) && ok;
     std::printf(ok ? "PASSED\n" : "FAILED\n");
     return ok ? 0 : 1;
 }

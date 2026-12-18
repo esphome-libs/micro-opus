@@ -852,8 +852,10 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         }
         // libopus allocates its pseudostack on the first call on a thread that needs it. Check it
         // here, before any input is read or a packet in flight is resumed, so a failure consumes
-        // nothing and the next call retries (pseudostack_alloc_check.patch).
-        if (opus_ensure_pseudostack() != OPUS_OK) {
+        // nothing and the next call retries (pseudostack_alloc_check.patch). A packet in flight
+        // with only held output left is copied out without it.
+        const bool hold_only = packet_in_flight_ && !flight_needs_packet_;
+        if (!hold_only && opus_ensure_pseudostack() != OPUS_OK) {
             return OGG_OPUS_ALLOCATION_FAILED;
         }
     }

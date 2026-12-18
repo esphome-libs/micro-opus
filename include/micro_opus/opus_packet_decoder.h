@@ -361,6 +361,11 @@ public:
     /// As with decode(), output that does not fit stays pending. Returns
     /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID if output from an earlier packet is still pending.
     ///
+    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (the decoder state, libopus' pseudostack, or the
+    /// holding buffer this call needs, all allocated before anything is concealed) conceals nothing
+    /// and leaves the decoder history as it was, so the same call can be retried. A holding buffer
+    /// that fails on a later call that drains the rest of the span drops what is left of it.
+    ///
     /// @param output Pointer to the output buffer (must not be nullptr), aligned for int16_t access
     /// @param output_size_bytes Number of bytes available in the output buffer (at least
     ///                          get_pcm_format().min_output_bytes())
