@@ -862,7 +862,8 @@ bool test_held_output(const Packets& packets) {
         return false;
     }
 
-    // Concealment of 40 ms into 30 ms: the first 20 ms fits, the second needs the holding buffer
+    // Concealment of 40 ms into half a frame: the first 20 ms needs the holding buffer (a unit
+    // that doesn't fit a buffer already holding output waits for the next call instead)
     constexpr size_t PLC_SAMPLES = static_cast<size_t>(FRAME_SIZE) * 2;
     Bytes ref_plc(STEREO_FRAME_BYTES * 2);
     if (reference.conceal_loss(ref_plc.data(), ref_plc.size(), PLC_SAMPLES, written) !=
@@ -873,7 +874,7 @@ bool test_held_output(const Packets& packets) {
     }
     micro_opus::OpusPacketDecoder plc_decoder(SAMPLE_RATE, 2);
     Bytes plc(ref_plc.size());
-    const size_t first_call = STEREO_FRAME_BYTES + HALF_FRAME;
+    const size_t first_call = HALF_FRAME;
     if (plc_decoder.decode(packet.data(), packet.size(), got.data(), got.size(), written,
                            consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
         std::printf("  ERROR: could not decode the packet before the loss\n");

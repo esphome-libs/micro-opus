@@ -98,6 +98,19 @@ bool OpusPacketDecoder::ensure_hold(size_t needed) {
     return ok;
 }
 
+void OpusPacketDecoder::drop_pending() {
+    this->reset_unit();
+}
+
+bool OpusPacketDecoder::should_stop_filling(size_t buffer_bytes, size_t room_bytes) const {
+    if (this->hold_pos_ != this->hold_end_ || this->next_unit_ >= this->unit_count_) {
+        return false;  // Held output goes into any room; with no unit left there is nothing to stop
+    }
+    const size_t unit_bytes = this->next_unit_bytes();
+    return room_bytes < unit_bytes &&
+           (buffer_bytes >= unit_bytes || this->hold_capacity_ < this->unit_out_bytes_);
+}
+
 size_t OpusPacketDecoder::get_pending_bytes() const {
     size_t pending = this->hold_end_ - this->hold_pos_;
     if (this->next_unit_ < this->unit_count_) {
@@ -248,9 +261,9 @@ OpusPacketResult OpusPacketDecoder::emit_packet(const uint8_t* packet, size_t pa
                                                 uint8_t* output, size_t usable,
                                                 size_t& bytes_written, size_t& bytes_consumed) {
     const OpusPacketResult result = this->emit(packet, packet_len, output, usable, bytes_written);
-    // The packet is done with once every unit is decoded (the last may wait in hold_), or once an
-    // error dropped it (emit() clears the units on error)
-    if (result < 0 || this->next_unit_ >= this->unit_count_) {
+    // The packet is done with once every unit is decoded (the last may wait in hold_), or once a
+    // decode error dropped it (emit() clears the units). A holding buffer that failed keeps them.
+    if (this->next_unit_ >= this->unit_count_) {
         bytes_consumed = packet_len;
     }
     return result;
@@ -302,23 +315,15 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
-    // Each unit advances the decoder history, so allocate the holding buffer this call needs
-    // before the first: a failure then conceals nothing and can be retried, like the ones above,
-    // instead of leaving the span part concealed. The units that fit go straight to the output;
-    // hold_ takes the first one that doesn't, if any room is left for it.
+    // The units that fit go straight to the output, and the call stops at the first that doesn't.
+    // Only a buffer smaller than the first unit (frame_samples, also when it is the only one) needs
+    // hold_. emit() would leave the span in flight if hold_ failed there, but allocate it here
+    // instead, so the failure conceals nothing and leaves nothing pending, like the ones above.
     const size_t frame_samples = std::min(frame_size_samples, unit_samples);
     const size_t last_samples = frame_size_samples - (units - 1) * frame_samples;
-    size_t room = usable;
-    for (size_t unit = 0; unit < units; ++unit) {
-        const size_t unit_bytes =
-            (unit + 1 == units ? last_samples : frame_samples) * bytes_per_frame;
-        if (room < unit_bytes) {
-            if (room >= bytes_per_frame && !this->ensure_hold(frame_samples * bytes_per_frame)) {
-                return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
-            }
-            break;
-        }
-        room -= unit_bytes;
+    const size_t first_unit_bytes = frame_samples * bytes_per_frame;
+    if (usable < first_unit_bytes && !this->ensure_hold(first_unit_bytes)) {
+        return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
     }
 
     this->required_output_bytes_ = frame_size_samples * bytes_per_frame;
@@ -362,27 +367,34 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
         }
 
         size_t samples_written = 0;
-        OpusPacketResult result = OPUS_PACKET_DECODER_SUCCESS;
         if (room >= this->next_unit_bytes()) {
             // The unit fits: decode straight into the caller's buffer.
-            result = this->decode_one_unit(packet, packet_len, output + bytes_written,
-                                           room / bytes_per_frame, samples_written);
+            const OpusPacketResult result =
+                this->decode_one_unit(packet, packet_len, output + bytes_written,
+                                      room / bytes_per_frame, samples_written);
             if (result < 0) {
                 bytes_written = 0;
                 this->reset_unit();
                 return result;
             }
             bytes_written += samples_written * bytes_per_frame;
+        } else if (bytes_written > 0 && this->should_stop_filling(usable, room)) {
+            // The unit doesn't fit the room left, and either the next call's buffer can take it
+            // whole or hold_ would have to grow: leave the room unused (see should_stop_filling())
+            return OPUS_PACKET_DECODER_SUCCESS;
         } else {
-            // Only part fits: decode into hold_, and the top of the loop copies out what fits.
-            // hold_ is sized for a full unit, so it is reused for every unit of the packet.
+            // The unit doesn't fit and the buffer is smaller than it: decode into hold_, and the
+            // top of the loop copies out what fits. hold_ is sized for a full unit, so it is reused
+            // for every unit of the packet. It grows only in a call that has written nothing yet
+            // (should_stop_filling() ends any other first).
             if (!this->ensure_hold(this->unit_out_bytes_)) {
-                bytes_written = 0;
-                this->reset_unit();
+                // Nothing was decoded in this call (bytes_written is 0), so nothing is lost: the
+                // packet stays in flight, and the same call can be retried
                 return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
             }
-            result = this->decode_one_unit(packet, packet_len, this->hold_,
-                                           this->hold_capacity_ / bytes_per_frame, samples_written);
+            const OpusPacketResult result =
+                this->decode_one_unit(packet, packet_len, this->hold_,
+                                      this->hold_capacity_ / bytes_per_frame, samples_written);
             if (result < 0) {
                 bytes_written = 0;
                 this->reset_unit();

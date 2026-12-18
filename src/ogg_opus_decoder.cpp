@@ -93,8 +93,11 @@ OggOpusResult map_packet_decoder_result(OpusPacketResult result) {
     }
 }
 
-// Decode and drop the rest of the packet in flight. packet is its bytes while units of it are left
-// to decode, else nullptr; the packet decoder ignores it once only output is left.
+// Decode and drop the rest of the packet in flight, so the decoder history stays that of the whole
+// stream. packet is its bytes while units of it are left to decode, else nullptr; the packet
+// decoder ignores it once only output is left. The scratch is smaller than any unit at 48 kHz, so
+// this decodes through the holding buffer; it is used only for a packet the stream rejects. On an
+// error nothing of the packet is left in flight (a failed holding buffer would keep it there).
 OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder, const uint8_t* packet,
                                  size_t packet_len) {
     uint8_t discard[DISCARD_SCRATCH_BYTES];
@@ -105,6 +108,7 @@ OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder, const uint8_
             packet_decoder.decode(packet, packet != nullptr ? packet_len : 0, discard,
                                   sizeof(discard), discarded_bytes, consumed);
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+            packet_decoder.drop_pending();
             return packet_result;
         }
         if (consumed > 0) {
@@ -494,7 +498,12 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     size_t consumed = 0;
     OpusPacketResult packet_result = packet_decoder_->decode(packet_data, packet_len, output,
                                                              usable, first_piece_bytes, consumed);
-    if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
+    // An output buffer smaller than the packet's first unit needs the holding buffer. If that
+    // fails, nothing is decoded and the packet decoder keeps the packet in flight: keep it in
+    // flight here too (below), so the next call retries it and no audio is lost.
+    const bool hold_failed = packet_result == OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED &&
+                             consumed == 0 && packet_decoder_->get_pending_bytes() > 0;
+    if (packet_result != OPUS_PACKET_DECODER_SUCCESS && !hold_failed) {
         return map_packet_decoder_result(packet_result);
     }
     // Units left for later calls are decoded from the packet's bytes (consumed is 0 until all are)
@@ -502,8 +511,8 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     OggOpusResult window_result =
         open_packet_window(static_cast<size_t>(nb_samples), granule_pos, is_eos, is_last_on_page);
     if (window_result != OGG_OPUS_OK) {
-        // Drop the rest of the rejected packet so the next one starts clean (a failed decode
-        // clears it too, so the result doesn't matter)
+        // Drop the rest of the rejected packet so the next one starts clean (an error drops it
+        // undecoded, so the result doesn't matter)
         static_cast<void>(discard_pending(*packet_decoder_, units_from, packet_len));
         return window_result;
     }
@@ -513,6 +522,10 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     if (flight_needs_packet_) {
         flight_packet_len_ = packet_len;
         flight_packet_toc_ = packet_data[0];
+    }
+    if (hold_failed) {
+        // Resumed by the next call, like any packet in flight
+        return OGG_OPUS_ALLOCATION_FAILED;
     }
     return emit_audio(first_piece_bytes, units_from, packet_len, output, output_size,
                       samples_decoded);
@@ -635,8 +648,15 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
             written += (keep_hi - keep_lo) * frame_bytes;
         }
 
-        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0) {
-            break;  // The buffer is full or the packet is spent
+        if (usable - written < frame_bytes || packet_decoder_->get_pending_bytes() == 0 ||
+            window_pos_ >= window_hi_) {
+            break;  // The buffer is full, the packet is spent, or the rest is trimmed (below)
+        }
+        if (written > 0 && packet_decoder_->should_stop_filling(usable, usable - written)) {
+            // The next unit doesn't fit the room left, and the next call can take it whole or the
+            // holding buffer would have to grow: leave it for the next call. So a buffer of 20 ms
+            // never needs the holding buffer, and it grows only in a call with no output yet.
+            break;
         }
         pulled_bytes = 0;
         size_t consumed = 0;
@@ -649,6 +669,13 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
             // packet decoder doesn't refuse it. If it did, the refusal comes on this call's first
             // pull, before any output: keep the packet in flight and consume nothing.
             return OGG_OPUS_INPUT_INVALID;
+        }
+        if (packet_result == OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED && consumed == 0 &&
+            packet_decoder_->get_pending_bytes() > 0) {
+            // The holding buffer failed. Only a pull into a buffer with no output yet needs it
+            // (written is 0), and the packet decoder decoded nothing and keeps the packet in
+            // flight: keep it in flight here too, consuming nothing, so the next call retries it.
+            return OGG_OPUS_ALLOCATION_FAILED;
         }
         if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
             packet_in_flight_ = false;
@@ -664,15 +691,15 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
         }
     }
 
-    // If the buffer filled exactly where end trimming starts, drop the trimmed tail now so
-    // packet_in_flight_ agrees with get_pending_samples().
+    // Past the visible range, what is left of the packet is end trimming: open_packet_window()
+    // shortens the range only for the last packet of the EOS page (pre-skip ends inside it). Drop
+    // that tail undecoded, so packet_in_flight_ agrees with get_pending_samples(). Nothing needs
+    // the decoder history after it: eos_seen_ refuses any later packet, and reset() clears the
+    // history for a new stream. So the tail costs no decoding and no holding buffer, which can't
+    // fail and lose the visible samples of this call.
     if (window_pos_ >= window_hi_) {
-        OpusPacketResult packet_result = discard_pending(*packet_decoder_, packet, packet_len);
-        flight_needs_packet_ = false;  // Decoded, or dropped with the error
-        if (packet_result != OPUS_PACKET_DECODER_SUCCESS) {
-            packet_in_flight_ = false;
-            return map_packet_decoder_result(packet_result);
-        }
+        packet_decoder_->drop_pending();
+        flight_needs_packet_ = false;
     }
 
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;

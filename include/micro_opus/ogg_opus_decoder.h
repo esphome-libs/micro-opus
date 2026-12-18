@@ -128,21 +128,27 @@ enum OggOpusResult : int8_t {
  *       returns OGG_OPUS_ALLOCATION_FAILED before it reads any input or resumes a
  *       packet in flight, consuming nothing, so the retry loses no audio. Any call
  *       after the headers can see this on a thread that has no pseudostack yet,
- *       including after reset() or when the decoder moves to a new thread.
- *       bytes_consumed doesn't tell this case apart from the holding-buffer one
- *       below, which consumes nothing either when the packet is in the demuxer's
- *       buffer. To rule this case out, call opus_ensure_pseudostack() (opus.h) on
- *       the decoding thread before decoding.
+ *       including after reset() or when the decoder moves to a new thread. To
+ *       rule this case out, call opus_ensure_pseudostack() (opus.h) on the
+ *       decoding thread before decoding. Like the holding-buffer case below, it
+ *       is retried by repeating the call with your unconsumed input.
  *
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
- *       pseudostack on a thread that has none yet. A mono/stereo
- *       stream still can when a packet needs a buffer larger than any so far,
- *       with an output buffer smaller than the packet: a holding buffer for a
- *       unit (at most 20 ms) the space left can't take. That packet, or what is
- *       left of it, is discarded, and part of it may already have been decoded, so the
- *       decoder history no longer matches the stream: treat the stream as
- *       failed, and stop or reset() before decoding more.
+ *       pseudostack on a thread that has none yet. A mono/stereo stream still
+ *       can with an output buffer smaller than one unit (an Opus frame, or a
+ *       20 ms part of a 40 or 60 ms SILK frame), which needs a holding buffer of
+ *       one unit, at most 20 ms. A buffer of at least 20 ms never needs it: a
+ *       unit that doesn't fit the space left waits for the next call, and the
+ *       audio end trimming hides at the end of the stream is dropped without
+ *       being decoded. The holding buffer is allocated only by a call that has
+ *       written no audio yet, and a failure decodes nothing and keeps the packet
+ *       in flight (its bytes unconsumed when they are in your input), so the
+ *       next call retries it and no audio is lost. The one exception is the rest
+ *       of a packet the stream rejects (an invalid granule position), which is
+ *       decoded and dropped through a small scratch buffer to keep the decoder
+ *       history; if its holding buffer fails, that rest is dropped undecoded and
+ *       the call returns the rejection, not an allocation failure.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -259,19 +265,20 @@ public:
      * This method processes input data, parsing Ogg pages and packets,
      * and decoding Opus frames to PCM output.
      *
-     * If a packet does not fit in the output buffer, the call writes as many whole frames as
-     * fit and the rest stays pending. While get_pending_samples() is nonzero, decode() outputs
-     * more of that packet and reads no new packet. Its bytes are not copied: when they are in
-     * your input, they stay unconsumed (bytes_consumed stops at the packet's start) until the
-     * packet is decoded, so keep passing all of your unconsumed input, as after any call, and it
-     * is read from there. Passing at least what you passed before, less bytes_consumed, always
-     * does; a prefix shorter than the packet doesn't. After the last input, keep calling, with what
-     * is left of the input (nullptr and input_len 0 once it is all consumed), until
-     * get_pending_samples() is 0, or the end of the stream is lost. A call that needs the packet's
-     * bytes and doesn't get them (too few bytes, or another TOC byte at the start) returns
-     * OGG_OPUS_INPUT_INVALID, consuming nothing, with the packet still in flight. Only the length
-     * and the TOC byte are checked: other input in the packet's place can't be detected and
-     * corrupts the audio.
+     * If a packet does not fit in the output buffer, the call writes as many whole units (Opus
+     * frames, or 20 ms parts of 40 or 60 ms SILK frames) as fit and the rest stays pending, so a
+     * call can return with room left over; only a buffer smaller than a unit takes part of one.
+     * While get_pending_samples() is nonzero, decode() outputs more of that packet and reads no
+     * new packet. Its bytes are not copied: when they are in your input, they stay unconsumed
+     * (bytes_consumed stops at the packet's start) until the packet is decoded, so keep passing
+     * all of your unconsumed input, as after any call, and it is read from there. Passing at least
+     * what you passed before, less bytes_consumed, always does; a prefix shorter than the packet
+     * doesn't. After the last input, keep calling, with what is left of the input (nullptr and
+     * input_len 0 once it is all consumed), until get_pending_samples() is 0, or the end of the
+     * stream is lost. A call that needs the packet's bytes and doesn't get them (too few bytes, or
+     * another TOC byte at the start) returns OGG_OPUS_INPUT_INVALID, consuming nothing, with the
+     * packet still in flight. Only the length and the TOC byte are checked: other input in the
+     * packet's place can't be detected and corrupts the audio.
      *
      * @note Multistream streams (more than two channels) still need an output buffer of
      *       get_required_output_buffer_size() bytes.
@@ -293,9 +300,11 @@ public:
      *         - Negative values: Error occurred
      *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed: while setting
      *             up the stream (multistream on the first call after the headers,
-     *             mono/stereo on the first audio packet), or for mono/stereo on a later
-     *             packet that needs a larger buffer; or for libopus' pseudostack on a
-     *             thread that has none yet, consuming nothing. See the class-level Lazy
+     *             mono/stereo on the first audio packet), or for mono/stereo's holding
+     *             buffer with an output buffer smaller than one unit (no audio is lost:
+     *             the packet stays in flight, and its bytes unconsumed when they are in
+     *             your input, for the next call); or for libopus' pseudostack on a thread
+     *             that has none yet, consuming nothing. See the class-level Lazy
      *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream, or one this build can't
@@ -311,14 +320,16 @@ public:
      * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
      *       total, preferring PSRAM on ESP32) as the stream is parsed: the demuxer
      *       first, then the Opus decoder state once audio decoding begins
-     *       (deferred to the first audio packet for mono/stereo). For mono/stereo, a
-     *       later packet that needs a larger buffer allocates too. If an allocation
+     *       (deferred to the first audio packet for mono/stereo). For mono/stereo
+     *       with an output buffer smaller than one unit (at most 20 ms), a later
+     *       packet with larger units grows the holding buffer too. If an allocation
      *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
-     *       uninitialized; subsequent calls retry until it succeeds (for
-     *       mono/stereo, the packet that call read is discarded; see the
-     *       class-level Lazy Allocation note). libopus' pseudostack is allocated
-     *       the same way, once per thread, and a failure there consumes no input.
-     *       Advance the input by bytes_consumed before retrying, as after any call.
+     *       uninitialized; subsequent calls retry until it succeeds (for the
+     *       mono/stereo decoder state, the packet that call read is discarded; a
+     *       holding buffer failure keeps its packet in flight; see the class-level
+     *       Lazy Allocation note). libopus' pseudostack is allocated the same way,
+     *       once per thread, and a failure there consumes no input. Advance the
+     *       input by bytes_consumed before retrying, as after any call.
      *
      * @note **Parameter Validation**: input may be null only when input_len is 0. The output
      *       pointer may be null during header parsing but not once decoding begins.

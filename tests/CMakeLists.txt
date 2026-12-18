@@ -122,6 +122,7 @@ micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunke
 micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
 micro_opus_add_unit_test(test_alloc_retry)       # Allocation failures are retryable
+micro_opus_add_unit_test(test_holding_buffer)    # Holding buffer only below one unit; retries
 micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
 micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
 micro_opus_add_unit_test(test_decode_single_frame) # Patched opus_decode_single_frame()
@@ -144,7 +145,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_scratch_alloc PRIVATE Threads::Threads)
 
 # Compile the fault-injection hooks (src/test_hooks.h, defined in src/test_hooks.cpp) into this host
-# build only; test_alloc_retry and test_scratch_alloc use them. The ESP-IDF component and the host
+# build only; test_alloc_retry, test_holding_buffer and test_scratch_alloc use them. The ESP-IDF component and the host
 # examples have neither.
 target_compile_definitions(micro_opus PRIVATE MICRO_OPUS_TEST_HOOKS)
 target_sources(micro_opus PRIVATE ${MICRO_OPUS_ROOT}/src/test_hooks.cpp)
@@ -184,7 +185,8 @@ _opus_configure_host_allocation(micro_opus_float)
 # copy alone is 384 KB at 48 kHz stereo. Tests that read src/pseudostack_limits.h for this library
 # compile with the same size.
 set(MICRO_OPUS_FLOAT_STACK_SIZE 524288)
-# The fault-injection hooks too, for test_scratch_alloc_float; the other tests leave them unset
+# The fault-injection hooks too, for test_scratch_alloc_float and test_holding_buffer_float; the
+# other tests leave them unset
 target_compile_definitions(micro_opus_float PRIVATE
     FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX
     GLOBAL_STACK_SIZE=${MICRO_OPUS_FLOAT_STACK_SIZE} MICRO_OPUS_TEST_HOOKS)
@@ -209,6 +211,13 @@ if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
 endif()
 add_test(NAME test_scratch_alloc_float COMMAND test_scratch_alloc_float)
 set_tests_properties(test_scratch_alloc_float PROPERTIES LABELS unit)
+
+# The holding buffer and its failures, with float's whole-packet path and per-unit float copies
+add_executable(test_holding_buffer_float unit/test_holding_buffer.cpp)
+target_link_libraries(test_holding_buffer_float PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_holding_buffer_float)
+add_test(NAME test_holding_buffer_float COMMAND test_holding_buffer_float)
+set_tests_properties(test_holding_buffer_float PROPERTIES LABELS unit)
 
 add_executable(test_decode_single_frame_float unit/test_decode_single_frame.cpp)
 target_link_libraries(test_decode_single_frame_float PRIVATE micro_opus_float test_support)
