@@ -135,9 +135,19 @@ endif()
 target_compile_definitions(test_multistream_guard PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
 target_compile_definitions(test_large_output_buffer PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
 
-# Compile the fault-injection hooks (src/test_hooks.h) into this host build only; test_alloc_retry
-# uses them. The ESP-IDF component and the host examples never define this.
+# A failed pseudostack allocation is a retryable error (pseudostack_alloc_check.patch). The test
+# needs the allocation mode to know where a pseudostack lives, and threads for THREADSAFE's
+# per-thread one. The floating-point library below runs it too.
+micro_opus_add_unit_test(test_scratch_alloc)
+target_compile_definitions(test_scratch_alloc PRIVATE ${MICRO_OPUS_GUARD_TEST_DEFS})
+find_package(Threads REQUIRED)
+target_link_libraries(test_scratch_alloc PRIVATE Threads::Threads)
+
+# Compile the fault-injection hooks (src/test_hooks.h, defined in src/test_hooks.cpp) into this host
+# build only; test_alloc_retry and test_scratch_alloc use them. The ESP-IDF component and the host
+# examples have neither.
 target_compile_definitions(micro_opus PRIVATE MICRO_OPUS_TEST_HOOKS)
+target_sources(micro_opus PRIVATE ${MICRO_OPUS_ROOT}/src/test_hooks.cpp)
 
 # ==============================================================================
 # Floating-point library for the partial-output test
@@ -155,7 +165,8 @@ set(MICRO_OPUS_FLOAT_SOURCES
     ${SILK_BASE_SOURCES} ${SILK_FLOAT_SOURCES}
     ${MICRO_OPUS_ROOT}/src/opus_header.cpp
     ${MICRO_OPUS_ROOT}/src/ogg_opus_decoder.cpp
-    ${MICRO_OPUS_ROOT}/src/opus_packet_decoder.cpp)
+    ${MICRO_OPUS_ROOT}/src/opus_packet_decoder.cpp
+    ${MICRO_OPUS_ROOT}/src/test_hooks.cpp)
 if(OPUS_ALLOCATION_MODE STREQUAL "THREADSAFE_PSEUDOSTACK")
     list(APPEND MICRO_OPUS_FLOAT_SOURCES ${MICRO_OPUS_ROOT}/patches/thread_local_stack.c)
 endif()
@@ -173,9 +184,10 @@ _opus_configure_host_allocation(micro_opus_float)
 # copy alone is 384 KB at 48 kHz stereo. Tests that read src/pseudostack_limits.h for this library
 # compile with the same size.
 set(MICRO_OPUS_FLOAT_STACK_SIZE 524288)
+# The fault-injection hooks too, for test_scratch_alloc_float; the other tests leave them unset
 target_compile_definitions(micro_opus_float PRIVATE
     FLOATING_POINT OPUS_ENABLE_FLOAT_API FLOAT_APPROX
-    GLOBAL_STACK_SIZE=${MICRO_OPUS_FLOAT_STACK_SIZE})
+    GLOBAL_STACK_SIZE=${MICRO_OPUS_FLOAT_STACK_SIZE} MICRO_OPUS_TEST_HOOKS)
 find_package(Threads REQUIRED)
 target_link_libraries(micro_opus_float PUBLIC micro_ogg_demuxer PRIVATE Threads::Threads m)
 
@@ -184,6 +196,19 @@ target_link_libraries(test_partial_output_float PRIVATE micro_opus_float test_su
 micro_opus_test_warnings(test_partial_output_float)
 add_test(NAME test_partial_output_float COMMAND test_partial_output_float)
 set_tests_properties(test_partial_output_float PROPERTIES LABELS unit)
+
+# The float library's own libopus variants (opus_decode() and opus_encode() through a float copy,
+# the float API) under a failed pseudostack allocation. MICRO_OPUS_TEST_FLOAT_API: the library has
+# opus_decode_float() and opus_encode_float(), which the fixed-point one leaves out.
+add_executable(test_scratch_alloc_float unit/test_scratch_alloc.cpp)
+target_link_libraries(test_scratch_alloc_float PRIVATE micro_opus_float test_support Threads::Threads)
+micro_opus_test_warnings(test_scratch_alloc_float)
+target_compile_definitions(test_scratch_alloc_float PRIVATE MICRO_OPUS_TEST_FLOAT_API)
+if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
+    target_compile_definitions(test_scratch_alloc_float PRIVATE ${OPUS_ALLOCATION_MODE})
+endif()
+add_test(NAME test_scratch_alloc_float COMMAND test_scratch_alloc_float)
+set_tests_properties(test_scratch_alloc_float PROPERTIES LABELS unit)
 
 add_executable(test_decode_single_frame_float unit/test_decode_single_frame.cpp)
 target_link_libraries(test_decode_single_frame_float PRIVATE micro_opus_float test_support)

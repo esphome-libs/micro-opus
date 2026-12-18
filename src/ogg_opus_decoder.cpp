@@ -45,12 +45,6 @@
 
 namespace micro_opus {
 
-#ifdef MICRO_OPUS_TEST_HOOKS
-namespace test_hooks {
-int fail_decoder_allocations = 0;  // Declared in test_hooks.h (via decoder_memory.h)
-}  // namespace test_hooks
-#endif
-
 namespace {
 // RFC 3533: Invalid/unknown granule position (-1 in two's complement)
 constexpr int64_t INVALID_GRANULE_POSITION = -1;
@@ -855,6 +849,12 @@ OggOpusResult OggOpusDecoder::decode(const uint8_t* input, size_t input_len, uin
         }
         if (output_size < static_cast<size_t>(output_channels_) * sizeof(int16_t)) {
             return OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL;
+        }
+        // libopus allocates its pseudostack on the first call on a thread that needs it. Check it
+        // here, before any input is read or a packet in flight is resumed, so a failure consumes
+        // nothing and the next call retries (pseudostack_alloc_check.patch).
+        if (opus_ensure_pseudostack() != OPUS_OK) {
+            return OGG_OPUS_ALLOCATION_FAILED;
         }
     }
 

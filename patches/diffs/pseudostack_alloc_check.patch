@@ -1,0 +1,403 @@
+--- a/celt/celt_decoder.c
++++ b/celt/celt_decoder.c
+@@ -1628,6 +1628,8 @@
+ #if defined(FIXED_POINT) && !defined(ENABLE_RES24)
+ int opus_custom_decode(CELTDecoder * OPUS_RESTRICT st, const unsigned char *data, int len, opus_int16 * OPUS_RESTRICT pcm, int frame_size)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_decode_with_ec(st, data, len, pcm, frame_size, NULL, 0);
+ }
+ #else
+@@ -1635,6 +1637,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, out);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+@@ -1657,6 +1661,8 @@
+ #if defined(FIXED_POINT) && defined(ENABLE_RES24)
+ int opus_custom_decode24(CELTDecoder * OPUS_RESTRICT st, const unsigned char *data, int len, opus_int32 * OPUS_RESTRICT pcm, int frame_size)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_decode_with_ec(st, data, len, pcm, frame_size, NULL, 0);
+ }
+ #else
+@@ -1664,6 +1670,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, out);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+@@ -1689,6 +1697,8 @@
+ # if !defined(FIXED_POINT)
+ int opus_custom_decode_float(CELTDecoder * OPUS_RESTRICT st, const unsigned char *data, int len, float * OPUS_RESTRICT pcm, int frame_size)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_decode_with_ec(st, data, len, pcm, frame_size, NULL, 0);
+ }
+ # else
+@@ -1696,6 +1706,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, out);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+--- a/celt/celt_encoder.c
++++ b/celt/celt_encoder.c
+@@ -2837,6 +2837,8 @@
+ #if defined(FIXED_POINT) && !defined(ENABLE_RES24)
+ int opus_custom_encode(CELTEncoder * OPUS_RESTRICT st, const opus_int16 * pcm, int frame_size, unsigned char *compressed, int nbCompressedBytes)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_encode_with_ec(st, pcm, frame_size, compressed, nbCompressedBytes, NULL);
+ }
+ #else
+@@ -2844,6 +2846,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+@@ -2870,6 +2874,8 @@
+ #if defined(FIXED_POINT) && defined(ENABLE_RES24)
+ int opus_custom_encode24(CELTEncoder * OPUS_RESTRICT st, const opus_int32 * pcm, int frame_size, unsigned char *compressed, int nbCompressedBytes)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_encode_with_ec(st, pcm, frame_size, compressed, nbCompressedBytes, NULL);
+ }
+ #else
+@@ -2877,6 +2883,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+@@ -2905,6 +2913,8 @@
+ # if !defined(FIXED_POINT)
+ int opus_custom_encode_float(CELTEncoder * OPUS_RESTRICT st, const float * pcm, int frame_size, unsigned char *compressed, int nbCompressedBytes)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    return celt_encode_with_ec(st, pcm, frame_size, compressed, nbCompressedBytes, NULL);
+ }
+ # else
+@@ -2912,6 +2922,8 @@
+ {
+    int j, ret, C, N;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (pcm==NULL)
+--- a/celt/modes.c
++++ b/celt/modes.c
+@@ -234,6 +234,12 @@
+    opus_int16 *logN;
+    int LM;
+    int arch = opus_select_arch();
++   if (!PSEUDOSTACK_READY())
++   {
++      if (error)
++         *error = OPUS_ALLOC_FAIL;
++      return NULL;
++   }
+    ALLOC_STACK;
+ #if !defined(VAR_ARRAYS) && !defined(USE_ALLOCA)
+    if (global_stack==NULL)
+--- a/celt/stack_alloc.h
++++ b/celt/stack_alloc.h
+@@ -220,6 +220,8 @@
+
+ /* Allocate and register pseudostack - defined in thread_local_stack.c */
+ char* _opus_alloc_and_register_pseudostack(size_t size);
++/* The same, returning NULL on failure instead of aborting (PSEUDOSTACK_READY() below) */
++char* opus_try_alloc_pseudostack(size_t size);
+
+ /* ALIGNOF mirrors the definition in the NONTHREADSAFE branch above; each
+  * allocation-mode branch is self-contained, so it is repeated here. */
+@@ -281,6 +283,30 @@
+ #define ALLOC_NONE 0
+
+ #endif /* VAR_ARRAYS */
++
++/* microOpus: PSEUDOSTACK_READY() is nonzero once the calling thread's pseudostack exists,
++ * allocating it if it does not yet. ALLOC_STACK also allocates it lazily, but has no way to report
++ * a failure: it leaves global_stack NULL (or aborts, under THREADSAFE_PSEUDOSTACK), and the first
++ * ALLOC writes through it. So every public entry point that reaches an ALLOC_STACK, or an ALLOC
++ * after only SAVE_STACK, tests this first and returns OPUS_ALLOC_FAIL before it changes any state;
++ * a later call can retry. It must come before SAVE_STACK: RESTORE_STACK would otherwise put back
++ * the NULL global_stack, losing the new pseudostack. Once the pseudostack exists it is one load
++ * and a branch per call, and PUSH/ALLOC are untouched. Always 1 when there is no pseudostack. */
++#if defined(VAR_ARRAYS) || defined(USE_ALLOCA)
++#define PSEUDOSTACK_READY() 1
++#elif defined(THREADSAFE_PSEUDOSTACK)
++# ifdef ENABLE_VALGRIND
++#define PSEUDOSTACK_READY() (global_stack!=0 || ((global_stack=opus_try_alloc_pseudostack(GLOBAL_STACK_SIZE*2))!=0 && (global_stack_top=global_stack+(GLOBAL_STACK_SIZE*2),1)))
++# else
++#define PSEUDOSTACK_READY() (global_stack!=0 || (global_stack=opus_try_alloc_pseudostack(GLOBAL_STACK_SIZE))!=0)
++# endif
++#else /* NONTHREADSAFE_PSEUDOSTACK */
++# ifdef ENABLE_VALGRIND
++#define PSEUDOSTACK_READY() (global_stack!=0 || ((global_stack=(char*)opus_alloc_scratch(GLOBAL_STACK_SIZE*2))!=0 && (global_stack_top=global_stack+(GLOBAL_STACK_SIZE*2),1)))
++# else
++#define PSEUDOSTACK_READY() (global_stack!=0 || (global_stack=scratch_ptr=(char*)opus_alloc_scratch(GLOBAL_STACK_SIZE))!=0)
++# endif
++#endif
+
+
+ #ifdef ENABLE_VALGRIND
+--- a/include/opus.h
++++ b/include/opus.h
+@@ -522,6 +522,16 @@
+     int decode_fec
+ ) OPUS_ARG_NONNULL(1) OPUS_ARG_NONNULL(4);
+
++/** microOpus extension: allocate the calling thread's pseudostack (in a NONTHREADSAFE_PSEUDOSTACK
++  * build, the one global pseudostack) if it does not exist yet. Every encode and decode call does
++  * this itself and returns #OPUS_ALLOC_FAIL, having changed nothing, when the allocation fails;
++  * this lets a caller find out before it starts. Once the pseudostack exists it is kept until the
++  * thread exits, so this costs one check.
++  * @returns #OPUS_OK, or #OPUS_ALLOC_FAIL if the allocation failed (try again later). Always
++  *          #OPUS_OK when the library has no pseudostack (USE_ALLOCA or VAR_ARRAYS).
++  */
++OPUS_EXPORT OPUS_WARN_UNUSED_RESULT int opus_ensure_pseudostack(void);
++
+ /** microOpus extension: decode one Opus frame of a packet, with the packet's TOC byte given apart.
+   * Produces the same output and decoder state as opus_decode() on a code 0 packet made of \a toc
+   * followed by the frame's bytes, without building that packet. Use it to decode the frames of a
+--- a/src/opus.c
++++ b/src/opus.c
+@@ -33,6 +33,12 @@
+ #include "opus.h"
+ #include "mathops.h"
+ #include "opus_private.h"
++#include "stack_alloc.h"
++
++int opus_ensure_pseudostack(void)
++{
++   return PSEUDOSTACK_READY() ? OPUS_OK : OPUS_ALLOC_FAIL;
++}
+
+ #ifndef DISABLE_FLOAT_API
+
+--- a/src/opus_decoder.c
++++ b/src/opus_decoder.c
+@@ -743,6 +743,8 @@
+    opus_int32 padding_len;
+    OpusExtensionIterator iter;
+    VALIDATE_OPUS_DECODER(st);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    if (decode_fec<0 || decode_fec>1)
+       return OPUS_BAD_ARG;
+    /* For FEC/PLC, frame_size has to be to have a multiple of 2.5 ms */
+@@ -915,6 +917,8 @@
+        VARDECL(opus_res, out);
+        int ret;
+        int nb_samples;
++       if (!PSEUDOSTACK_READY())
++          return OPUS_ALLOC_FAIL;
+        ALLOC_STACK;
+
+        if(frame_size<=0)
+@@ -1008,6 +1012,8 @@
+ int opus_decode_single_frame(OpusDecoder *st, unsigned char toc, const unsigned char *frame,
+       opus_int32 len, opus_int16 *pcm, int frame_size)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    if(frame_size<=0)
+       return OPUS_BAD_ARG;
+    return opus_decode_single_frame_native(st, toc, frame, len, pcm, frame_size, 0);
+@@ -1018,6 +1024,8 @@
+ {
+    VARDECL(opus_res, out);
+    int ret;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if(frame_size<=0)
+@@ -1377,6 +1385,8 @@
+ int opus_decode_single_frame_part(OpusDecoder *st, unsigned char toc, const unsigned char *frame,
+       opus_int32 len, int first_part, opus_int16 *pcm, int frame_size)
+ {
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+ #ifdef OPUS_SINGLE_FRAME_PARTS
+    /* A split frame in progress must be finished (or the decoder reset) before another frame */
+    if (first_part && st->part_active)
+@@ -1438,6 +1448,8 @@
+        VARDECL(opus_res, out);
+        int ret, i;
+        int nb_samples;
++       if (!PSEUDOSTACK_READY())
++          return OPUS_ALLOC_FAIL;
+        ALLOC_STACK;
+
+        if(frame_size<=0)
+@@ -1486,6 +1498,8 @@
+    VARDECL(opus_res, out);
+    int ret, i;
+    int nb_samples;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if(frame_size<=0)
+@@ -2101,6 +2115,8 @@
+ #ifdef ENABLE_DRED
+    VARDECL(float, out);
+    int ret, i;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if(frame_size<=0)
+@@ -2135,6 +2151,8 @@
+ #ifdef ENABLE_DRED
+    VARDECL(float, out);
+    int ret, i;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if(frame_size<=0)
+--- a/src/opus_encoder.c
++++ b/src/opus_encoder.c
+@@ -1211,6 +1211,8 @@
+ #ifdef ENABLE_DRED
+     opus_int32 dred_bitrate_bps;
+ #endif
++    if (!PSEUDOSTACK_READY())
++       return OPUS_ALLOC_FAIL;
+     ALLOC_STACK;
+
+ #ifdef ENABLE_QEXT
+@@ -2674,6 +2676,8 @@
+    int i, ret;
+    int frame_size;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    frame_size = frame_size_select(st->application, analysis_frame_size, st->variable_duration, st->Fs);
+@@ -2709,6 +2713,8 @@
+    int i, ret;
+    int frame_size;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    frame_size = frame_size_select(st->application, analysis_frame_size, st->variable_duration, st->Fs);
+@@ -2747,6 +2753,8 @@
+    int i, ret;
+    int frame_size;
+    VARDECL(opus_res, in);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    frame_size = frame_size_select(st->application, analysis_frame_size, st->variable_duration, st->Fs);
+--- a/src/opus_multistream_decoder.c
++++ b/src/opus_multistream_decoder.c
+@@ -194,6 +194,8 @@
+    char *ptr;
+    int do_plc=0;
+    VARDECL(opus_res, buf);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    VALIDATE_MS_DECODER(st);
+--- a/src/opus_multistream_encoder.c
++++ b/src/opus_multistream_encoder.c
+@@ -871,6 +871,8 @@
+    int frame_size;
+    opus_int32 rate_sum;
+    opus_int32 smallest_packet;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+
+    if (st->mapping_type == MAPPING_TYPE_SURROUND)
+--- a/src/opus_projection_decoder.c
++++ b/src/opus_projection_decoder.c
+@@ -152,6 +152,8 @@
+   int i, ret;
+   unsigned char mapping[255];
+   VARDECL(opus_int16, buf);
++  if (!PSEUDOSTACK_READY())
++    return OPUS_ALLOC_FAIL;
+   ALLOC_STACK;
+
+   /* Verify supplied matrix size. */
+--- a/src/repacketizer.c
++++ b/src/repacketizer.c
+@@ -123,12 +123,10 @@
+    int ext_begin=0, ext_len=0;
+    int ext_count, total_ext_count;
+    VARDECL(opus_extension_data, all_extensions);
+-   SAVE_STACK;
+
+    if (begin<0 || begin>=end || end>rp->nb_frames)
+    {
+       /*fprintf(stderr, "%d %d %d\n", begin, end, rp->nb_frames);*/
+-      RESTORE_STACK;
+       return OPUS_BAD_ARG;
+    }
+    count = end-begin;
+@@ -148,6 +146,12 @@
+        rp->padding_nb_frames[i]);
+       if (n > 0) total_ext_count += n;
+    }
++   /* microOpus: only extensions use the pseudostack (ALLOC_NONE pushes nothing), so unpadding or
++      repacketizing without them needs none. SAVE_STACK comes after the check, which may allocate
++      it, so RESTORE_STACK keeps it. */
++   if (total_ext_count && !PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
++   SAVE_STACK;
+    ALLOC(all_extensions, total_ext_count ? total_ext_count : ALLOC_NONE, opus_extension_data);
+    /* copy over any extensions that were passed in */
+    for (ext_count=0;ext_count<nb_extensions;ext_count++)
+@@ -337,6 +341,8 @@
+    OpusRepacketizer rp;
+    opus_int32 ret;
+    VARDECL(unsigned char, copy);
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    SAVE_STACK;
+    if (len < 1)
+       return OPUS_BAD_ARG;
+@@ -359,6 +365,8 @@
+ int opus_packet_pad(unsigned char *data, opus_int32 len, opus_int32 new_len)
+ {
+    opus_int32 ret;
++   if (!PSEUDOSTACK_READY())
++      return OPUS_ALLOC_FAIL;
+    ALLOC_STACK;
+    ret = opus_packet_pad_impl(data, len, new_len, 1, NULL, 0);
+    RESTORE_STACK;

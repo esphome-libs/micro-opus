@@ -157,6 +157,11 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     if (init_result < 0) {
         return init_result;
     }
+    // libopus allocates its pseudostack on the first call on a thread that needs it; a failure
+    // here leaves the input and any packet in flight as they were, for the next call to retry
+    if (opus_ensure_pseudostack() != OPUS_OK) {
+        return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
+    }
 
     // Pending output goes out first. Units of the packet in flight are decoded from the caller's
     // packet, passed again; the holding buffer and concealment need no input, so it is ignored.
@@ -269,6 +274,11 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     OpusPacketResult init_result = this->ensure_decoder();
     if (init_result < 0) {
         return init_result;
+    }
+    // libopus allocates its pseudostack on the first call on a thread that needs it; a failure
+    // here conceals nothing and leaves any packet in flight as it was, for the next call to retry
+    if (opus_ensure_pseudostack() != OPUS_OK) {
+        return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
     }
 
     if (this->get_pending_bytes() > 0) {

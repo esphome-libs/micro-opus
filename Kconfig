@@ -159,7 +159,9 @@ menu "Opus Audio Codec"
             bool "PSRAM only (fail if unavailable)"
             help
                 Only allocate pseudostack from PSRAM. If PSRAM is not available
-                or allocation fails, Opus initialization will fail.
+                or allocation fails, the first encode or decode on each thread
+                returns OPUS_ALLOC_FAIL (ALLOCATION_FAILED from the decoder
+                wrappers), and later calls retry the allocation.
 
         config OPUS_PSEUDOSTACK_INTERNAL_ONLY
             bool "Internal RAM only"

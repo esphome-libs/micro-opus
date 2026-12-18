@@ -31,6 +31,8 @@ set(OPUS_CORE_PATCHES
     opus_decode_single_frame.patch
     silk_skip_frames.patch
     opus_decode_single_frame_part.patch
+    # Last: it guards entry points the patches above add
+    pseudostack_alloc_check.patch
 )
 
 # ESP32-S3 Xtensa LX7 patches (applied only for esp32s3 target)

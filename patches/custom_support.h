@@ -100,7 +100,30 @@ static inline void* opus_alloc_scratch(size_t size) {
 
 #endif /* ESP_PLATFORM */
 
-/* Host builds use the default Opus implementations (malloc/free) from os_support.h */
+/* Host builds use the default Opus implementations (malloc/free) from os_support.h, except that
+ * the host test build overrides opus_alloc_scratch() below */
+
+#if !defined(ESP_PLATFORM) && defined(MICRO_OPUS_TEST_HOOKS)
+/* Host test build only (tests/CMakeLists.txt): while positive, each pseudostack allocation
+ * fails and decrements this count (src/test_hooks.h). Defined in src/test_hooks.cpp. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern int micro_opus_fail_scratch_allocations;
+#ifdef __cplusplus
+}
+#endif
+
+#define OVERRIDE_OPUS_ALLOC_SCRATCH
+
+static inline void* opus_alloc_scratch(size_t size) {
+    if (micro_opus_fail_scratch_allocations > 0) {
+        --micro_opus_fail_scratch_allocations;
+        return NULL;
+    }
+    return malloc(size);
+}
+#endif
 
 /* Function called on pseudostack overflow - required for pseudostack modes.
  * Called by the PUSH() macro when allocation exceeds GLOBAL_STACK_SIZE.

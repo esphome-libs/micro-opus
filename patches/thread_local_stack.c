@@ -53,7 +53,13 @@
 #else
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef MICRO_OPUS_TEST_HOOKS
+/* The host test build overrides opus_alloc_scratch() in custom_support.h to inject failures */
+#include "custom_support.h"
+#define OPUS_ALLOC_SCRATCH(size) opus_alloc_scratch(size)
+#else
 #define OPUS_ALLOC_SCRATCH(size) malloc(size)
+#endif
 #define OPUS_FREE(ptr) free(ptr)
 #define LOG_D(tag, fmt, ...)
 #define LOG_E(tag, fmt, ...) fprintf(stderr, "[ERROR] " fmt "\n", ##__VA_ARGS__)
@@ -72,6 +78,10 @@ static const char* TAG = "opus_tls";
  */
 _Thread_local char* scratch_ptr = NULL;
 _Thread_local char* global_stack = NULL;
+#ifdef ENABLE_VALGRIND
+/* End of the pseudostack for the valgrind redzone macros, shared like global_stack */
+_Thread_local char* global_stack_top = NULL;
+#endif
 
 /* Global pthread TLS key for cleanup tracking */
 static pthread_key_t opus_cleanup_key;
@@ -120,21 +130,36 @@ void register_pseudostack_for_cleanup(char* buffer) {
     }
 }
 
+/* Allocate pseudostack and register for cleanup, returning NULL if the allocation
+ * fails. Called from PSEUDOSTACK_READY() (stack_alloc.h, pseudostack_alloc_check.patch),
+ * which every public libopus entry point tests before it uses the pseudostack, turning a
+ * failure into OPUS_ALLOC_FAIL for the caller to retry. The size is GLOBAL_STACK_SIZE
+ * (doubled under ENABLE_VALGRIND, as in ALLOC_STACK). */
+char* opus_try_alloc_pseudostack(size_t size) {
+    scratch_ptr = (char*)OPUS_ALLOC_SCRATCH(size);
+    if (scratch_ptr != NULL) {
+        register_pseudostack_for_cleanup(scratch_ptr);
+    }
+    return scratch_ptr;
+}
+
 /* Allocate pseudostack and register for cleanup - called from ALLOC_STACK macro.
  * ALLOC_STACK passes the size so the buffer matches what PUSH consumes (see the
- * ENABLE_VALGRIND redzone doubling in stack_alloc.h). */
+ * ENABLE_VALGRIND redzone doubling in stack_alloc.h).
+ *
+ * The public entry points allocate first through PSEUDOSTACK_READY(), so ALLOC_STACK
+ * only gets here if one was missed; external code may also call it directly (its name
+ * and signature are kept for that). */
 char* _opus_alloc_and_register_pseudostack(size_t size) {
-    scratch_ptr = (char*)OPUS_ALLOC_SCRATCH(size);
-    if (scratch_ptr == NULL) {
+    if (opus_try_alloc_pseudostack(size) == NULL) {
         /* Out of memory allocating the per-thread pseudostack. Abort instead of
-         * returning NULL: a NULL base leaves nothing to catch the overrun. Without
-         * ENABLE_HARDENING, PUSH has no bounds check and Opus writes through NULL on
-         * the first allocation; with it, the check degrades to size <= GLOBAL_STACK_SIZE
-         * at a NULL base (scratch_ptr + GLOBAL_STACK_SIZE - stack == GLOBAL_STACK_SIZE)
-         * and lets every sub-stack-size allocation through anyway. Runs once per thread
-         * on first decode, so it costs nothing on the hot path. */
+         * returning NULL: ALLOC_STACK has no way to report it, and a NULL base leaves
+         * nothing to catch the overrun. Without ENABLE_HARDENING, PUSH has no bounds
+         * check and Opus writes through NULL on the first allocation; with it, the check
+         * degrades to size <= GLOBAL_STACK_SIZE at a NULL base (scratch_ptr +
+         * GLOBAL_STACK_SIZE - stack == GLOBAL_STACK_SIZE) and lets every sub-stack-size
+         * allocation through anyway. */
         CELT_FATAL("pseudostack allocation failed");
     }
-    register_pseudostack_for_cleanup(scratch_ptr);
     return scratch_ptr;
 }
