@@ -343,8 +343,9 @@ public:
     ///                           stereo packet of 960 frames => 1920 samples => 3840 bytes). Set to
     ///                           0 on any error.
     /// @param[out] bytes_consumed input_len once the packet is done with (fully decoded, or
-    ///                            dropped by an error), else 0: pass the same packet again. See
-    ///                            OpusPacketResult for errors.
+    ///                            dropped by an error), else 0: pass the same packet again. Not
+    ///                            every error drops it: OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED
+    ///                            for the holding buffer keeps it in flight. See OpusPacketResult.
     ///
     /// @return OPUS_PACKET_DECODER_SUCCESS, or a negative error code; see OpusPacketResult
     ///
@@ -431,9 +432,9 @@ public:
     ///       takes part of one, through a holding buffer of one unit, at most 20 ms (3840 bytes at
     ///       48 kHz stereo). Such a buffer is filled on every call except near the end: the call
     ///       that writes the packet's last bytes, and for conceal_loss(), whose last unit can be
-    ///       shorter, the call before it. A buffer of at least 20 ms at the output rate never
-    ///       allocates the holding buffer, which is allocated (or grown) only in a call that has
-    ///       written nothing yet. That allocation can fail with
+    ///       shorter, the call before it when the buffer holds that last unit. A buffer of at least
+    ///       20 ms at the output rate never allocates the holding buffer, which is allocated (or
+    ///       grown) only in a call that has written nothing yet. That allocation can fail with
     ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which writes nothing and keeps the packet
     ///       in flight for a retry (see OpusPacketResult). Units left for later calls are decoded
     ///       from the packet passed again (see decode()), never from a copy.
@@ -461,9 +462,9 @@ public:
     /// the whole buffer can take it on the next fill, or although the holding buffer would have to
     /// grow (decode() makes that allocation only with nothing written, so its failure loses
     /// nothing). With no packet in flight the next packet's first unit is not known yet, so it is
-    /// taken to be 20 ms, the largest: a call for a new packet is never split into room below
-    /// 20 ms, even when that packet's units would have fit. decode() itself stops by the same
-    /// rule within one call.
+    /// taken to be 20 ms, the largest: with a buffer of at least 20 ms (or a holding buffer too
+    /// small for 20 ms), a call for a new packet is never made into room below 20 ms, even when
+    /// that packet's units would have fit. decode() itself stops by the same rule within one call.
     ///
     /// @param buffer_bytes Size of the whole buffer being filled
     /// @param room_bytes Bytes left in it
@@ -506,9 +507,12 @@ private:
         return this->unit_out_bytes_;
     }
 
+    /// @brief Units per second at their largest: a unit is at most 20 ms, and conceal_loss()
+    /// conceals in units of exactly 20 ms (but the last)
+    static constexpr uint32_t UNITS_PER_SECOND = 50U;
+
     /// @brief Output bytes of the largest unit, 20 ms at the output rate
     size_t max_unit_bytes() const {
-        constexpr uint32_t UNITS_PER_SECOND = 50U;  // A unit is at most 20 ms
         return (this->pcm_format_.sample_rate() / UNITS_PER_SECOND) * this->output_frame_bytes();
     }
 

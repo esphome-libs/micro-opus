@@ -17,8 +17,9 @@
 //
 // A call writes whole units (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame) and stops
 // at the first that doesn't fit the room left, so a buffer of at least one unit never allocates
-// the holding buffer: neither decoder, across frame sizes, rates and channel counts, nor
-// OggOpusDecoder through pre-skip and end trimming (whose trimmed tail is dropped undecoded). A
+// the holding buffer: not OpusPacketDecoder, across frame sizes, rates and channel counts, and not
+// OggOpusDecoder through pre-skip and end trimming (which drops the rest of a trimmed packet
+// undecoded). A
 // buffer smaller than a unit goes through the holding buffer and is filled on every call but the
 // one that ends a packet (and for concealment, whose last unit is shorter, the one before it). The
 // holding buffer grows only in a call that has written nothing, so a failure loses nothing: the
@@ -26,8 +27,9 @@
 // OpusPacketDecoder, drop_pending()). That holds for a packet's first unit, partway through, for a
 // longer unit than the holding buffer has held, while draining concealment, and in OggOpusDecoder
 // with the packet in the input or in the demuxer's buffer. The rest of a packet the stream rejects
-// is still decoded, through the holding buffer even with a 20 ms buffer, to keep the decoder
-// history; if that fails, the rest is dropped and the stream goes on.
+// is still decoded, at 48 kHz through the holding buffer even with a 20 ms buffer, to keep the
+// decoder history; if that fails, the rest is dropped and the stream goes on. Each packet of a
+// test stream has its own length, so one wrongly left in flight in place of the next is an error.
 //
 // Not built against the hardened small-pseudostack float library: encoding the fixtures needs more
 // pseudostack than it has. test_large_output_buffer_float_small covers its unit-at-a-time path.
@@ -201,8 +203,24 @@ bool decode_split(micro_opus::OpusPacketDecoder& dec, const Bytes& packet, Bytes
     return false;
 }
 
-// An Ogg Opus stream of `packets` copies of fx.packet, one per page. The last page's granule
-// position trims end_trim samples; bad_page, if set, gets a granule position that goes backwards.
+// The packet on audio page p of make_stream(): fx.packet padded by p bytes. Padding leaves the
+// audio as it is, but makes each packet's length differ, so the packet decoder refuses one passed
+// in place of another (a packet wrongly left in flight shows up as an error).
+Bytes stream_packet(const Fixture& fx, int p) {
+    Bytes packet(fx.packet);
+    const auto padded = static_cast<opus_int32>(fx.packet.size() + static_cast<size_t>(p));
+    packet.resize(static_cast<size_t>(padded));
+    if (opus_packet_pad(packet.data(), static_cast<opus_int32>(fx.packet.size()), padded) !=
+        OPUS_OK) {
+        std::printf("ERROR: opus_packet_pad failed\n");
+        packet = fx.packet;
+    }
+    return packet;
+}
+
+// An Ogg Opus stream of fx.packet's audio, one packet per page (stream_packet(fx, p) on page p).
+// The last page's granule position trims end_trim samples; bad_page, if set, gets a granule
+// position that goes backwards.
 Bytes make_stream(const Fixture& fx, int packets, uint16_t pre_skip, uint64_t end_trim,
                   int bad_page = -1) {
     Bytes stream;
@@ -221,7 +239,7 @@ Bytes make_stream(const Fixture& fx, int packets, uint16_t pre_skip, uint64_t en
             granule = 1;
         }
         append(make_ogg_page(last ? OGG_FLAG_EOS : 0x00, granule, SERIAL_NUMBER,
-                             static_cast<uint32_t>(p + 2), fx.packet));
+                             static_cast<uint32_t>(p + 2), stream_packet(fx, p)));
     }
     return stream;
 }
@@ -392,12 +410,14 @@ void test_sub_unit_buffer_fills(const Fixture& fx) {
         OggFeed reference(stream, 0);
         check(reference.finish(PACKET_BYTES), "OggOpusDecoder reference decodes");
         OggFeed feed(stream, 0);
+        // Every call from the first with audio (before it, the headers), so a call that returns
+        // no audio partway through counts too
         std::vector<size_t> sizes;
         while (!feed.finished() && sizes.size() < 100) {
             if (feed.step(SMALL) != micro_opus::OGG_OPUS_OK) {
                 break;
             }
-            if (feed.last_samples() > 0) {
+            if (!sizes.empty() || feed.last_samples() > 0) {
                 sizes.push_back(feed.last_samples() * STEREO_SAMPLE_BYTES);
             }
         }
@@ -405,8 +425,9 @@ void test_sub_unit_buffer_fills(const Fixture& fx) {
         expected.insert(expected.end(), per_packet.begin(), per_packet.end());
         check(feed.finished() && feed.pcm() == reference.pcm(),
               "OggOpusDecoder: 1000-byte decode matches");
-        check(sizes == expected,
-              "OggOpusDecoder: every call with audio but each packet's last fills the buffer");
+        check(
+            sizes == expected,
+            "OggOpusDecoder: every call after the headers but each packet's last fills the buffer");
     }
 }
 
@@ -452,13 +473,17 @@ void test_packet_hold_failure(const Fixture& fx) {
     {
         micro_opus::OpusPacketDecoder decoder(48000, 2);
         check(prime(decoder, fx), "first packet decodes");
-        decoder.drop_pending();  // Nothing pending: a no-op
+        decoder.drop_pending();  // Nothing pending: a no-op (the twin below shows the history kept)
+        check(decoder.get_pending_bytes() == 0, "drop_pending() with nothing pending");
+        micro_opus::OpusPacketResult result = micro_opus::OPUS_PACKET_DECODER_SUCCESS;
         {
             const FailAllocations fail(1);
-            static_cast<void>(decoder.decode(fx.packet.data(), fx.packet.size(), half.data(),
-                                             half.size(), written, consumed));
+            result = decoder.decode(fx.packet.data(), fx.packet.size(), half.data(), half.size(),
+                                    written, consumed);
         }
-        check(decoder.get_pending_bytes() == PACKET_BYTES, "the failed packet is in flight");
+        check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED &&
+                  decoder.get_pending_bytes() == PACKET_BYTES,
+              "the failed packet is in flight");
         check(decoder.decode(fx.first.data(), fx.first.size(), whole.data(), whole.size(), written,
                              consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
               "another packet is refused while it is in flight");
@@ -570,8 +595,9 @@ void test_ogg_hold_failure(const Fixture& fx) {
                   "failure on the packet's first decode: no audio, packet in flight");
         if (in_input) {
             // Only the page header before the packet is consumed: the packet's bytes are next
-            check(feed.pos() + fx.packet.size() <= stream.size() &&
-                      std::equal(fx.packet.begin(), fx.packet.end(),
+            const Bytes second = stream_packet(fx, 1);
+            check(feed.pos() + second.size() <= stream.size() &&
+                      std::equal(second.begin(), second.end(),
                                  stream.begin() + static_cast<std::ptrdiff_t>(feed.pos())),
                   "the packet's bytes stay unconsumed");
         }
@@ -621,7 +647,8 @@ void test_ogg_rejected_packet_discard_failure(const Fixture& fx) {
 // that doesn't fit it waits for the next call, and the trimmed tail is dropped undecoded. None
 // needs the holding buffer: a decoder reset() after one pass (keeping its state) decodes the
 // stream again from its first call allocating nothing, and the output matches a whole-packet
-// buffer.
+// buffer. The first pass uses a whole-packet buffer, so it can't allocate the holding buffer and
+// hide an allocation of the second.
 void test_ogg_unit_buffers_allocate_nothing(const Fixture& fx) {
     std::printf("OggOpusDecoder pre-skip and end trimming through whole-unit buffers\n");
     constexpr uint16_t SKIP = 312;
@@ -637,7 +664,8 @@ void test_ogg_unit_buffers_allocate_nothing(const Fixture& fx) {
     for (const size_t chunk : {static_cast<size_t>(0), static_cast<size_t>(37)}) {
         for (const size_t buffer_bytes : {FRAME_BYTES, FRAME_BYTES * 3 / 2, FRAME_BYTES * 3}) {
             OggFeed feed(stream, chunk);
-            check(feed.finish(buffer_bytes), "first pass decodes");  // Allocates the state
+            // Allocates the state, and nothing else: a whole-packet buffer needs no holding buffer
+            check(feed.finish(PACKET_BYTES), "first pass decodes");
             feed.restart();
             bool finished = false;
             int used = 0;
@@ -726,8 +754,8 @@ void test_ogg_hidden_last_packet(const Fixture& fx) {
         const Bytes stream = make_stream(fx, c.packets, c.pre_skip, c.end_trim);
         const size_t shown = c.shown;
         // The last page: a 27-byte header, its lacing values, and the packet
-        const size_t last_page =
-            stream.size() - (27 + fx.packet.size() / 255 + 1 + fx.packet.size());
+        const size_t last_len = stream_packet(fx, c.packets - 1).size();
+        const size_t last_page = stream.size() - (27 + last_len / 255 + 1 + last_len);
         OggFeed feed(stream, 0);
         check(feed.run(FRAME_BYTES,
                        [&feed, last_page] {
@@ -815,8 +843,8 @@ bool encode_packets(const Config& config, int count, std::vector<Bytes>& packets
         ok = len > 0;
         if (ok) {
             packet.resize(static_cast<size_t>(len));
-            const int config_id = packet[0] >> 3;
-            ok = (config.silk ? config_id < 12 : config_id >= 16) &&
+            const unsigned config_id = static_cast<unsigned>(packet[0]) >> 3U;
+            ok = (config.silk ? config_id < 12U : config_id >= 16U) &&
                  opus_packet_get_samples_per_frame(packet.data(), config.rate) ==
                      config.frame_samples &&
                  opus_packet_get_nb_frames(packet.data(), len) == config.frames_per_packet;
@@ -887,6 +915,23 @@ void test_unit_sizes() {
                                written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS;
             got.insert(got.end(), whole.begin(),
                        whole.begin() + static_cast<std::ptrdiff_t>(written));
+            if (quarters < 4) {
+                // Below one unit the holding buffer is needed: the first call that would use it
+                // fails when its allocation does, writing and consuming nothing
+                Bytes buffer(buffer_bytes);
+                micro_opus::OpusPacketResult result = micro_opus::OPUS_PACKET_DECODER_SUCCESS;
+                int needed = 0;
+                {
+                    const FailAllocations fail(1);
+                    result = decoder.decode(packets[1].data(), packets[1].size(), buffer.data(),
+                                            buffer.size(), written, consumed);
+                    needed = fail.used();
+                }
+                check(needed == 1 &&
+                          result == micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED &&
+                          written == 0 && consumed == 0,
+                      "a buffer below one unit uses the holding buffer");
+            }
             int used = 0;
             {
                 const FailAllocations fail(quarters >= 4 ? 1 : 0);
@@ -904,18 +949,13 @@ void test_unit_sizes() {
     }
 }
 
-// The holding buffer grows for a longer unit only in a call that has written nothing: a 10 ms
-// packet through 1000 bytes allocates it for 10 ms, then a 20 ms packet needs it larger. That
-// growth failing writes and consumes nothing and keeps the packet in flight; the retry matches.
-void test_hold_growth_failure() {
-    std::printf("Holding buffer growth failing\n");
+// 20, 10 and 20 ms single-frame packets from one 48 kHz stereo encoder; false on failure
+bool encode_mixed(std::vector<Bytes>& packets) {
     int err = 0;
     OpusEncoder* enc = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &err);
     if (enc == nullptr || err != OPUS_OK) {
-        check(false, "opus_encoder_create");
-        return;
+        return false;
     }
-    std::vector<Bytes> packets;
     std::vector<int16_t> pcm(static_cast<size_t>(FRAME_SIZE) * 2);
     Bytes encoded(4000);
     int offset = 0;
@@ -935,8 +975,17 @@ void test_hold_growth_failure() {
         packets.emplace_back(encoded.begin(), encoded.begin() + len);
     }
     opus_encoder_destroy(enc);
-    if (packets.size() != 3) {
-        check(false, "opus_encode");
+    return packets.size() == 3;
+}
+
+// The holding buffer grows for a longer unit only in a call that has written nothing: a 10 ms
+// packet through 1000 bytes allocates it for 10 ms, then a 20 ms packet needs it larger. That
+// growth failing writes and consumes nothing and keeps the packet in flight; the retry matches.
+void test_hold_growth_failure() {
+    std::printf("Holding buffer growth failing\n");
+    std::vector<Bytes> packets;
+    if (!encode_mixed(packets)) {
+        check(false, "encode the packets");
         return;
     }
 
@@ -974,6 +1023,50 @@ void test_hold_growth_failure() {
           "growing for 20 ms fails: nothing written or consumed, packet in flight");
     check(decode_split(decoder, packets[2], buffer, got) && got == reference,
           "the retry matches the reference");
+}
+
+// OggOpusDecoder: the same growth failing, a 10 ms packet then a 20 ms one through 1000 bytes.
+// The call that reads the 20 ms packet returns ALLOCATION_FAILED with no audio and the packet in
+// flight, and the rest of the stream matches a whole-packet decode.
+void test_ogg_hold_growth_failure() {
+    std::printf("OggOpusDecoder holding buffer growth failing\n");
+    std::vector<Bytes> packets;
+    if (!encode_mixed(packets)) {
+        check(false, "encode the packets");
+        return;
+    }
+    // The 10 ms and the 20 ms packet, one per page
+    Bytes stream;
+    auto append = [&stream](const Bytes& page) {
+        stream.insert(stream.end(), page.begin(), page.end());
+    };
+    append(make_ogg_page(OGG_FLAG_BOS, 0, SERIAL_NUMBER, 0, make_opus_head_family0(2, 0)));
+    append(make_ogg_page(0x00, 0, SERIAL_NUMBER, 1, make_opus_tags()));
+    append(make_ogg_page(0x00, FRAME_SIZE / 2, SERIAL_NUMBER, 2, packets[1]));
+    append(make_ogg_page(OGG_FLAG_EOS, FRAME_SIZE * 3 / 2, SERIAL_NUMBER, 3, packets[2]));
+
+    OggFeed reference(stream, 0);
+    check(reference.finish(FRAME_BYTES), "reference decodes");
+    constexpr size_t SMALL = 1000;
+    OggFeed feed(stream, 0);
+    check(feed.run(SMALL,
+                   [&feed] {
+                       return feed.pcm().size() == FRAME_BYTES / 2 &&
+                              feed.decoder().get_pending_samples() == 0;
+                   }),
+          "the 10 ms packet decodes through 1000 bytes");  // Holding buffer of 10 ms
+    micro_opus::OggOpusResult result = micro_opus::OGG_OPUS_OK;
+    int used = 0;
+    {
+        const FailAllocations fail(1);
+        result = feed.step(SMALL);
+        used = fail.used();
+    }
+    check(used == 1 && result == micro_opus::OGG_OPUS_ALLOCATION_FAILED &&
+              feed.last_samples() == 0 &&
+              feed.decoder().get_pending_samples() == static_cast<size_t>(FRAME_SIZE),
+          "growing for 20 ms fails: no audio, packet in flight");
+    check(feed.finish(SMALL) && feed.pcm() == reference.pcm(), "the retry matches the reference");
 }
 
 // should_stop_filling() for a caller filling one buffer with several decode() calls
@@ -1017,6 +1110,8 @@ void test_should_stop_filling(const Fixture& fx) {
               "1000 bytes of the first unit written, the rest held");
         check(!decoder.should_stop_filling(1000, 4), "held output, room for a frame: go on");
         check(decoder.should_stop_filling(1000, 2), "held output, room below a frame: stop");
+        check(!decoder.should_stop_filling(FRAME_BYTES * 2, 1000),
+              "held output, buffer of 20 ms or more, room below a unit: go on");
         Bytes got;
         check(decode_split(decoder, fx.packet, buffer, got), "the packet finishes");
         check(!decoder.should_stop_filling(1000, 1000),
@@ -1043,6 +1138,7 @@ int main() {
     test_ogg_unit_buffers_allocate_nothing(fx);
     test_unit_sizes();
     test_hold_growth_failure();
+    test_ogg_hold_growth_failure();
     test_should_stop_filling(fx);
 
     if (g_failures > 0) {

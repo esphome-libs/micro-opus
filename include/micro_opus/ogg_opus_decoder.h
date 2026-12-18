@@ -139,29 +139,32 @@ enum OggOpusResult : int8_t {
  *       can with an output buffer smaller than one unit (an Opus frame, or a
  *       20 ms part of a 40 or 60 ms SILK frame), which needs a holding buffer of
  *       one unit, at most 20 ms. A buffer of at least 20 ms never needs it: a
- *       unit that doesn't fit the space left waits for the next call, and the
- *       audio end trimming hides at the end of the stream (or the whole last
- *       packet, when none of it is shown) is dropped without being decoded.
- *       The holding buffer is allocated only by a call that has
- *       written no audio yet, and a failure decodes nothing and keeps the packet
- *       in flight (its bytes unconsumed when they are in your input), so the
- *       next call retries it and no audio is lost. The one exception is the rest
- *       of a packet the stream rejects (an invalid granule position), which is
+ *       unit that doesn't fit the space left waits for the next call, and of a
+ *       packet that end trimming shortens (or hides entirely, as the stream's
+ *       last), only what the call that reads it decodes first, before the
+ *       window is known, is decoded: the rest is dropped undecoded. The
+ *       holding buffer is allocated only by a call that has written no audio
+ *       yet, and a failure decodes nothing and keeps the packet in flight (its
+ *       bytes unconsumed when they are in your input), so the next call
+ *       retries it and no audio is lost. The one exception is the rest of a
+ *       packet the stream rejects (an invalid granule position), which is
  *       decoded and dropped through a 256-byte scratch buffer to keep the
- *       decoder history, so it allocates the holding buffer even with a buffer
- *       of 20 ms or more. If that fails, the rest is dropped undecoded and the
- *       call returns the rejection, not an allocation failure.
+ *       decoder history, so it can allocate the holding buffer even with a
+ *       buffer of 20 ms or more (for any unit over 256 bytes). If that fails,
+ *       the rest is dropped undecoded and the call returns the rejection, not
+ *       an allocation failure.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, the holding buffer included, and the next stream
  *       reuses them, so decoding the same kind of stream again allocates
  *       nothing. Memory grows only when a later stream needs more than any
- *       before it (mono then stereo, a multistream layout with more streams, or
- *       a longer unit than the holding buffer has held, with an output buffer
- *       smaller than that unit), and only then can decode()
- *       return OGG_OPUS_ALLOCATION_FAILED after reset(), apart from the
- *       pseudostack on a thread that has none yet. To release the memory,
- *       destroy the decoder.
+ *       before it: mono then stereo, a multistream layout with more streams,
+ *       or a longer unit than the holding buffer has held, with an output
+ *       buffer smaller than that unit or in the discard of a rejected packet
+ *       (any output buffer). Only then can decode() return
+ *       OGG_OPUS_ALLOCATION_FAILED after reset(), apart from the pseudostack on
+ *       a thread that has none yet (a failed discard returns the rejection
+ *       instead). To release the memory, destroy the decoder.
  *
  * @note Multistream and the pseudostack: every stream with a channel mapping
  *       family other than 0 decodes through libopus' multistream API, including
@@ -326,7 +329,8 @@ public:
      *       first, then the Opus decoder state once audio decoding begins
      *       (deferred to the first audio packet for mono/stereo). For mono/stereo
      *       with an output buffer smaller than one unit (at most 20 ms), a later
-     *       packet with larger units grows the holding buffer too. If an allocation
+     *       packet with larger units grows the holding buffer too, as can the
+     *       discard of a packet the stream rejects, with any output buffer. If an allocation
      *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
      *       uninitialized; subsequent calls retry until it succeeds (for the
      *       mono/stereo decoder state, the packet that call read is discarded; a

@@ -95,10 +95,10 @@ OggOpusResult map_packet_decoder_result(OpusPacketResult result) {
 
 // Decode and drop the rest of the packet in flight, so the decoder history stays that of the whole
 // stream. packet is its bytes while units of it are left to decode, else nullptr; the packet
-// decoder ignores it once only output is left. The scratch is smaller than nearly every unit (all
-// but 2.5 ms mono at 48 kHz, 240 bytes), so this usually decodes through the holding buffer, even
-// when the caller's output buffer never needs it; it runs only for a packet the stream rejects. On
-// an error nothing of the packet is left in flight (a failed holding buffer would keep it there).
+// decoder ignores it once only output is left. Units over 256 bytes (at 48 kHz, every unit but a
+// 2.5 ms mono one; at lower rates fewer) go through the holding buffer, even when the caller's
+// output buffer never needs it; this runs only for a packet the stream rejects. On an error nothing
+// of the packet is left in flight (a failed holding buffer would keep it there).
 OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder, const uint8_t* packet,
                                  size_t packet_len) {
     uint8_t discard[DISCARD_SCRATCH_BYTES];
@@ -618,7 +618,8 @@ OggOpusResult OggOpusDecoder::open_packet_window(size_t packet_samples, int64_t 
     samples_decoded_total_ += keep_hi;
     if (is_eos && is_last_on_page && keep_lo >= keep_hi) {
         // Nothing of the stream's last packet is shown, and no later packet needs the decoder
-        // history it would leave (eos_seen_ refuses them): an empty window drops it undecoded
+        // history it would leave (eos_seen_ refuses them): an empty window drops what is left of
+        // it after the first decode in handle_audio_packet() undecoded
         keep_lo = 0;
         keep_hi = 0;
     }
@@ -662,8 +663,9 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
         }
         if (written > 0 && packet_decoder_->should_stop_filling(usable, usable - written)) {
             // The next unit doesn't fit the room left, and the next call can take it whole or the
-            // holding buffer would have to grow: leave it for the next call. So a buffer of 20 ms
-            // never needs the holding buffer, and it grows only in a call with no output yet.
+            // holding buffer would have to grow: leave it for the next call. So a buffer of at
+            // least 20 ms never needs the holding buffer, and it grows only in a call with no
+            // output yet.
             break;
         }
         pulled_bytes = 0;
@@ -703,7 +705,8 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
     // shortens the range only for the last packet of the EOS page (to 0 when pre-skip and end
     // trimming leave nothing of it visible). Drop that tail undecoded, so packet_in_flight_ agrees
     // with get_pending_samples(). Nothing needs the decoder history after it: eos_seen_ refuses
-    // any later packet, and reset() clears the history for a new stream. So the tail costs no
+    // any later packet, and reset() clears the history for a new stream. So past the first decode
+    // of the packet (in handle_audio_packet(), before the window is known), the tail costs no
     // decoding and no holding buffer, which can't fail and lose the visible samples of this call.
     if (window_pos_ >= window_hi_) {
         packet_decoder_->drop_pending();

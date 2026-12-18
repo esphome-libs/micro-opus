@@ -599,7 +599,8 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
     };
     std::vector<uint8_t> reference;
     check(run(120 * ms * frame_bytes, reference), "whole-packet buffer decodes");
-    // 10 ms, 25 ms (part of a 20 ms unit left over each call), one 20 ms unit, and 4 frames
+    // 10 ms (smaller than a 20 ms unit), 25 ms (one 20 ms unit per call, the rest of the room
+    // unused), one 20 ms unit, and 4 frames (smaller than any unit)
     const size_t sizes[] = {10 * ms * frame_bytes, 25 * ms * frame_bytes, 20 * ms * frame_bytes,
                             4 * frame_bytes};
     for (const size_t buffer_bytes : sizes) {

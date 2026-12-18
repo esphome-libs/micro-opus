@@ -33,9 +33,8 @@ namespace {
 // RFC 6716 3.2.5: at most 48 frames per packet
 constexpr int MAX_FRAMES_PER_PACKET = 48;
 
-// conceal_loss() works in 20 ms units (50 per second). libopus conceals only multiples of
-// 2.5 ms (400 per second), the shortest Opus frame.
-constexpr uint32_t PLC_UNITS_PER_SECOND = 50U;
+// libopus conceals only multiples of 2.5 ms (400 per second), the shortest Opus frame.
+// conceal_loss() works in 20 ms units (OpusPacketDecoder::UNITS_PER_SECOND).
 constexpr uint32_t OPUS_QUANTA_PER_SECOND = 400U;
 
 }  // namespace
@@ -108,6 +107,8 @@ bool OpusPacketDecoder::should_stop_filling(size_t buffer_bytes, size_t room_byt
     // With no packet in flight the next packet's first unit is unknown: assume the largest, 20 ms
     const bool in_flight = this->next_unit_ < this->unit_count_;
     const size_t unit_bytes = in_flight ? this->next_unit_bytes() : this->max_unit_bytes();
+    // A unit is held in a holding buffer of a full unit, so a shorter last concealment unit
+    // needs unit_out_bytes_, not its own size
     const size_t hold_bytes = in_flight ? this->unit_out_bytes_ : this->max_unit_bytes();
     return room_bytes < unit_bytes &&
            (buffer_bytes >= unit_bytes || this->hold_capacity_ < hold_bytes);
@@ -229,9 +230,10 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     }
 
     // Partial path: decode the packet one unit at a time: an Opus frame, or a 20 ms part of a 40 or
-    // 60 ms SILK frame (opus_decode_single_frame_part.patch). Each unit that fits goes straight
-    // into output; only a unit larger than the space left is decoded into hold_. Units left for
-    // later calls are decoded from the packet the caller passes again, so it is never copied.
+    // 60 ms SILK frame (opus_decode_single_frame_part.patch). Each unit that fits the space left
+    // goes straight into output, and the call stops at the first that doesn't; only a unit larger
+    // than the whole buffer is decoded into hold_. Units left for later calls are decoded from the
+    // packet the caller passes again, so it is never copied.
     if (nb_samples <= 0) {
         bytes_consumed = input_len;  // A malformed packet is dropped
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
@@ -309,7 +311,7 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     // concealment, so the PCM is identical. A span that isn't a multiple of 2.5 ms is refused
     // here: chunked, it would fail only at its last unit, after audio was already output.
     const uint32_t rate = this->pcm_format_.sample_rate();
-    const size_t unit_samples = rate / PLC_UNITS_PER_SECOND;
+    const size_t unit_samples = rate / UNITS_PER_SECOND;
     // Ceiling division that can't wrap, so a huge span still fails the limit check
     const size_t units =
         frame_size_samples / unit_samples + ((frame_size_samples % unit_samples != 0) ? 1U : 0U);
