@@ -23,7 +23,7 @@
  #ifdef CELT_C
  char *scratch_ptr=0;
  char *global_stack=0;
-@@ -163,6 +165,99 @@
+@@ -163,6 +165,102 @@
  #define SAVE_STACK char *_saved_stack = global_stack;
  #define ALLOC_NONE 0
 
@@ -49,7 +49,8 @@
 + * PERFORMANCE:
 + * - Direct variable access: ~0 overhead (same as non-threadsafe global variables)
 + * - No function calls, no NULL checks on the hot path (PUSH, SAVE_STACK, RESTORE_STACK)
-+ * - Initialization check only in ALLOC_STACK (entry points), same as non-threadsafe
++ * - Initialization check only at entry points, same as non-threadsafe: ALLOC_STACK, and
++ *   PSEUDOSTACK_READY() before it at public entry points (pseudostack_alloc_check.patch)
 + */
 +#include "arch.h"  /* For GLOBAL_STACK_SIZE */
 +#include "thread_local_stack.h"
@@ -88,7 +89,9 @@
 +
 +#include <valgrind/memcheck.h>
 +
-+static _Thread_local char *global_stack_top = NULL;
++/* Defined in thread_local_stack.c, one per thread like global_stack. A static copy per file would
++ * be set only in the file whose ALLOC_STACK allocated, leaving every other file's NULL. */
++extern _Thread_local char *global_stack_top;
 +
 +#define ALIGN(stack, size) ((stack) += ((size) - (long)(stack)) & ((size) - 1))
 +#define PUSH(stack, size, type) (VALGRIND_MAKE_MEM_NOACCESS(stack, global_stack_top-stack),ALIGN((stack),ALIGNOF(type)),VALGRIND_MAKE_MEM_UNDEFINED(stack, ((size)*sizeof(type)/sizeof(char))),(stack)+=(2*(size)*sizeof(type)/sizeof(char)),(type*)((stack)-(2*(size)*sizeof(type)/sizeof(char))))

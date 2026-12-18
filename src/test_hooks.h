@@ -12,12 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Fault-injection hooks for the host unit tests. The library defines them only when built with
-// MICRO_OPUS_TEST_HOOKS, which tests/CMakeLists.txt sets on its host build; the ESP-IDF component
-// and the host examples never set it, so a test linking these against those builds fails to link.
+// Fault-injection hooks for the host unit tests, defined in src/test_hooks.cpp.
+// tests/CMakeLists.txt compiles that file into its host builds and sets MICRO_OPUS_TEST_HOOKS
+// there; the ESP-IDF component and the host examples have neither, so a test linking these against
+// those builds fails to link.
 
 #ifndef MICRO_OPUS_TEST_HOOKS_H
 #define MICRO_OPUS_TEST_HOOKS_H
+
+// While positive, each libopus pseudostack allocation (opus_alloc_scratch(), overridden in
+// patches/custom_support.h for this build: the thread-local pseudostack in THREADSAFE_PSEUDOSTACK
+// mode, the global one in NONTHREADSAFE_PSEUDOSTACK mode) returns NULL and decrements this count.
+// A pseudostack is allocated once per thread (once per process when not threadsafe) and then kept,
+// so only the first libopus call that needs one reaches this. C linkage: the C allocator reads it.
+//
+// Both counters are plain ints: set them only while no other thread is in the library (the tests
+// set them, then start or join the thread that decodes).
+extern "C" int micro_opus_fail_scratch_allocations;
 
 namespace micro_opus {
 namespace test_hooks {

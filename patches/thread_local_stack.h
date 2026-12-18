@@ -40,16 +40,24 @@
 
 /* Register a pseudostack buffer for automatic cleanup when the thread exits.
  * Uses pthread TLS with a destructor callback to free the buffer.
- * Called once per thread during lazy allocation in ALLOC_STACK.
+ * Called once per thread, when the pseudostack is allocated.
  */
 void register_pseudostack_for_cleanup(char* buffer);
 
 /* Allocate a pseudostack of 'size' bytes and register it for cleanup.
- * Called from ALLOC_STACK macro on first use in each thread. ALLOC_STACK owns
+ * Called from the ALLOC_STACK macro if a thread's first libopus call didn't
+ * allocate it already (every public entry point does, through
+ * opus_try_alloc_pseudostack()); aborts if the allocation fails. ALLOC_STACK owns
  * the sizing so the buffer stays in step with what PUSH consumes: GLOBAL_STACK_SIZE
  * normally, GLOBAL_STACK_SIZE*2 under ENABLE_VALGRIND where PUSH double-sizes for
  * redzones. Returns the allocated scratch_ptr.
  */
 char* _opus_alloc_and_register_pseudostack(size_t size);
+
+/* As _opus_alloc_and_register_pseudostack(), but returns NULL if the allocation fails
+ * instead of aborting. Used by PSEUDOSTACK_READY() in stack_alloc.h, which stores the
+ * result in global_stack.
+ */
+char* opus_try_alloc_pseudostack(size_t size);
 
 #endif /* THREAD_LOCAL_STACK_H */

@@ -130,6 +130,14 @@ git add lib/opus
 
 - **Never modify files in `lib/`** - Use patches instead
 - **Pseudostack overflow is unchecked** - An undersized `CONFIG_OPUS_PSEUDOSTACK_SIZE` corrupts memory instead of failing; size it from the README's Pseudostack Sizing table. `OggOpusDecoder` rejects multistream (mapping family != 0) streams below the multistream row, and float `OpusPacketDecoder` skips its whole-packet fast path below the "Decode a whole 120 ms packet in one call" row; the thresholds live in `src/pseudostack_limits.h` and must track that table
+- **Pseudostack allocation is checked at the entry points** - libopus allocates the pseudostack
+  lazily in `ALLOC_STACK`, which can't report a failure. `pseudostack_alloc_check.patch` makes every
+  public entry point that reaches an `ALLOC_STACK` (or an `ALLOC` after `SAVE_STACK`) test
+  `PSEUDOSTACK_READY()` first and return `OPUS_ALLOC_FAIL`; the wrappers check
+  `opus_ensure_pseudostack()` before touching input. A patch that adds an entry point must add the
+  check too, and a case to `test_scratch_alloc`, which forces the failure through every guarded
+  entry point a host build compiles (not CUSTOM_MODES or DRED), fixed- and floating-point, and
+  checks that alloca mode never allocates
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,

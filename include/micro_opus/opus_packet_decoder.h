@@ -51,18 +51,21 @@ namespace micro_opus {
 /// consume nothing (bytes_consumed 0) and keep the current packet:
 /// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (retry with a buffer of at least
 /// PcmFormat::min_output_bytes()), OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder
-/// state (retry the same call), and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID (the arguments must
-/// change: repeating the call repeats the error). INPUT_INVALID also refuses a packet passed again
-/// in place of one still in flight (no packet, or another length or TOC; see decode()): pass that
-/// packet again, or reset() to give it up; until then every later packet is refused the same way.
-/// Any other error discards the current packet (bytes_consumed is its length, as for a packet
-/// fully decoded) and leaves the decoder usable for the next one.
+/// state or libopus' pseudostack (retry the same call), and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID
+/// (the arguments must change: repeating the call repeats the error). INPUT_INVALID also refuses a
+/// packet passed again in place of one still in flight (no packet, or another length or TOC; see
+/// decode()): pass that packet again, or reset() to give it up; until then every later packet is
+/// refused the same way. Any other error discards the current packet (bytes_consumed is its length,
+/// as for a packet fully decoded) and leaves the decoder usable for the next one.
 ///
 /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
-/// audio) can be retried with the same packet. For the holding buffer of a packet decoded across
-/// calls (see get_pending_bytes()), part of the packet may already have been decoded, so the
-/// decoder history no longer matches the stream: treat the stream as failed, and stop or reset()
-/// before decoding more.
+/// audio) can be retried with the same packet. So can one for libopus' pseudostack, which libopus
+/// allocates on the first call on a thread that needs it, such as an encode or decode (once per
+/// process in NONTHREADSAFE_PSEUDOSTACK mode): it is checked before anything else, so a packet in
+/// flight stays in flight. For the holding buffer of a
+/// packet decoded across calls (see get_pending_bytes()), part of the packet may already have been
+/// decoded, so the decoder history no longer matches the stream: treat the stream as failed, and
+/// stop or reset() before decoding more.
 ///
 /// This is a pre-framed decoder: the output format is supplied at construction (so there is no
 /// "format ready" event), each call is handed exactly one complete packet (so input is never
@@ -83,7 +86,7 @@ enum OpusPacketResult : int8_t {
     OPUS_PACKET_DECODER_ERROR_INPUT_INVALID =
         -2,  // Null/empty packet, invalid arguments, or not the packet in flight passed again
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
-        -3,  // An allocation failed: decoder state (first use) or holding buffer
+        -3,  // An allocation failed: decoder state (first use), pseudostack, or holding buffer
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
 };
 
@@ -174,7 +177,9 @@ public:
  *       state is allocated on the first decode() (or conceal_loss()) call, preferring PSRAM on
  *       ESP32 per the OPUS_STATE_MEMORY_PREFERENCE Kconfig. If allocation fails, that call returns
  *       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED and the decoder stays uninitialized; later
- *       calls retry.
+ *       calls retry. libopus' pseudostack is allocated by the first libopus call on each thread
+ * that needs it (an encode or decode), so a decoder moved to a new thread can return the same
+ *       retryable error there, consuming nothing.
  *
  * @note Memory: Allocations live until the decoder is destroyed. reset() keeps them, so a decoder
  *       reused across streams allocates only when something needs more than before: the state
@@ -259,7 +264,8 @@ public:
     /// packets), the required-output-bytes counter, and any pending output. The configured sample
     /// rate, channel count and output gain, and the allocated memory, are preserved, so the next
     /// decode() does not re-allocate or return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (unless
-    /// the decoder was never initialized). To release the memory, destroy the instance.
+    /// the decoder was never initialized, or it runs on a thread that has no libopus pseudostack
+    /// yet). To release the memory, destroy the instance.
     void reset();
 
     /// @brief Reset for a new stream with a different sample rate or channel count
@@ -354,6 +360,11 @@ public:
     ///
     /// As with decode(), output that does not fit stays pending. Returns
     /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID if output from an earlier packet is still pending.
+    ///
+    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (the decoder state, libopus' pseudostack, or the
+    /// holding buffer this call needs, all allocated before anything is concealed) conceals nothing
+    /// and leaves the decoder history as it was, so the same call can be retried. A holding buffer
+    /// that fails on a later call that drains the rest of the span drops what is left of it.
     ///
     /// @param output Pointer to the output buffer (must not be nullptr), aligned for int16_t access
     /// @param output_size_bytes Number of bytes available in the output buffer (at least

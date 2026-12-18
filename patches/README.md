@@ -36,7 +36,8 @@ This file patches the upstream `opus/celt/stack_alloc.h` during the build proces
 API declarations for the thread-safe pseudostack:
 
 - **`register_pseudostack_for_cleanup()`**: Registers buffer with pthread TLS for automatic cleanup
-- **`_opus_alloc_and_register_pseudostack()`**: Allocates pseudostack and registers for cleanup
+- **`_opus_alloc_and_register_pseudostack()`**: Allocates pseudostack and registers for cleanup; aborts if the allocation fails (ALLOC_STACK can't report it)
+- **`opus_try_alloc_pseudostack()`**: The same, but returns NULL on failure. `PSEUDOSTACK_READY()` (added to `stack_alloc.h` by `diffs/pseudostack_alloc_check.patch`) calls it, and every public libopus entry point tests that first, returning `OPUS_ALLOC_FAIL`
 
 #### thread_local_stack.c
 
@@ -86,7 +87,7 @@ Contains custom SILK codec headers with Xtensa optimizations:
 
 - **Per-thread pseudostack**: Each thread gets its own buffer (configurable; default 57,344 bytes fixed-point, 120,000 floating-point)
 - **Zero overhead**: Direct `_Thread_local` variable access, same as global variables
-- **Lazy allocation**: Buffer allocated on first `ALLOC_STACK` call per thread
+- **Lazy allocation**: Buffer allocated per thread by the first libopus call that needs it (`PSEUDOSTACK_READY()` at an entry point, or `ALLOC_STACK` as a fallback)
 - **Automatic cleanup**: pthread TLS destructor frees buffer when threads exit
 - **Requires**: `CONFIG_FREERTOS_TLSP_DELETION_CALLBACKS` (auto-selected by Kconfig)
 

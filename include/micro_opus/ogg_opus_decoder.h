@@ -122,8 +122,21 @@ enum OggOpusResult : int8_t {
  *       mono/stereo one discards the audio packet that call read, so each failed
  *       attempt loses another packet.
  *
+ *       **The pseudostack**: libopus allocates its pseudostack on the first
+ *       libopus call on a thread that needs it, such as an encode or decode (once
+ *       per process in NONTHREADSAFE_PSEUDOSTACK mode). If that fails, decode()
+ *       returns OGG_OPUS_ALLOCATION_FAILED before it reads any input or resumes a
+ *       packet in flight, consuming nothing, so the retry loses no audio. Any call
+ *       after the headers can see this on a thread that has no pseudostack yet,
+ *       including after reset() or when the decoder moves to a new thread.
+ *       bytes_consumed doesn't tell this case apart from the holding-buffer one
+ *       below, which consumes nothing either when the packet is in the demuxer's
+ *       buffer. To rule this case out, call opus_ensure_pseudostack() (opus.h) on
+ *       the decoding thread before decoding.
+ *
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
- *       stream never returns OGG_OPUS_ALLOCATION_FAILED again. A mono/stereo
+ *       stream never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
+ *       pseudostack on a thread that has none yet. A mono/stereo
  *       stream still can when a packet needs a buffer larger than any so far,
  *       with an output buffer smaller than the packet: a holding buffer for a
  *       unit (at most 20 ms) the space left can't take. That packet, or what is
@@ -136,7 +149,8 @@ enum OggOpusResult : int8_t {
  *       same kind of stream again allocates nothing. Memory grows only when a
  *       later stream needs more than any before it (mono then stereo, or a
  *       multistream layout with more streams), and only then can decode()
- *       return OGG_OPUS_ALLOCATION_FAILED after reset(). To release the memory,
+ *       return OGG_OPUS_ALLOCATION_FAILED after reset(), apart from the
+ *       pseudostack on a thread that has none yet. To release the memory,
  *       destroy the decoder.
  *
  * @note Multistream and the pseudostack: every stream with a channel mapping
@@ -280,7 +294,8 @@ public:
      *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed: while setting
      *             up the stream (multistream on the first call after the headers,
      *             mono/stereo on the first audio packet), or for mono/stereo on a later
-     *             packet that needs a larger buffer. See the class-level Lazy
+     *             packet that needs a larger buffer; or for libopus' pseudostack on a
+     *             thread that has none yet, consuming nothing. See the class-level Lazy
      *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream, or one this build can't
@@ -301,8 +316,9 @@ public:
      *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
      *       uninitialized; subsequent calls retry until it succeeds (for
      *       mono/stereo, the packet that call read is discarded; see the
-     *       class-level Lazy Allocation note). Advance the input by bytes_consumed
-     *       before retrying, as after any call.
+     *       class-level Lazy Allocation note). libopus' pseudostack is allocated
+     *       the same way, once per thread, and a failure there consumes no input.
+     *       Advance the input by bytes_consumed before retrying, as after any call.
      *
      * @note **Parameter Validation**: input may be null only when input_len is 0. The output
      *       pointer may be null during header parsing but not once decoding begins.
@@ -415,7 +431,8 @@ public:
      * the Opus decoder state, which the next stream's OpusHead sets up again in
      * place. A subsequent decode() allocates, and so can return
      * OGG_OPUS_ALLOCATION_FAILED, only if the new stream needs more memory than
-     * any stream before it.
+     * any stream before it, or if it runs on a thread that has no libopus
+     * pseudostack yet.
      *
      * @note To release the memory, destroy the decoder instance.
      */
