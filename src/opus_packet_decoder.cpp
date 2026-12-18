@@ -63,7 +63,7 @@ void OpusPacketDecoder::reset() {
         opus_decoder_ctl(this->opus_decoder_, OPUS_RESET_STATE);
     }
     this->required_output_bytes_ = 0;
-    this->reset_unit();
+    this->drop_pending();
 }
 
 void OpusPacketDecoder::reset(uint32_t sample_rate, uint8_t channels) {
@@ -73,10 +73,10 @@ void OpusPacketDecoder::reset(uint32_t sample_rate, uint8_t channels) {
     // allocation when it is large enough. Initializing also clears the inter-packet history.
     this->opus_decoder_ = nullptr;
     this->required_output_bytes_ = 0;
-    this->reset_unit();
+    this->drop_pending();
 }
 
-void OpusPacketDecoder::reset_unit() {
+void OpusPacketDecoder::drop_pending() {
     this->packet_len_ = 0;
     this->hold_pos_ = 0;
     this->hold_end_ = 0;
@@ -98,17 +98,19 @@ bool OpusPacketDecoder::ensure_hold(size_t needed) {
     return ok;
 }
 
-void OpusPacketDecoder::drop_pending() {
-    this->reset_unit();
-}
-
 bool OpusPacketDecoder::should_stop_filling(size_t buffer_bytes, size_t room_bytes) const {
-    if (this->hold_pos_ != this->hold_end_ || this->next_unit_ >= this->unit_count_) {
-        return false;  // Held output goes into any room; with no unit left there is nothing to stop
+    if (room_bytes < this->output_frame_bytes()) {
+        return true;  // decode() would refuse it
     }
-    const size_t unit_bytes = this->next_unit_bytes();
+    if (this->hold_pos_ != this->hold_end_) {
+        return false;  // Held output goes into any room
+    }
+    // With no packet in flight the next packet's first unit is unknown: assume the largest, 20 ms
+    const bool in_flight = this->next_unit_ < this->unit_count_;
+    const size_t unit_bytes = in_flight ? this->next_unit_bytes() : this->max_unit_bytes();
+    const size_t hold_bytes = in_flight ? this->unit_out_bytes_ : this->max_unit_bytes();
     return room_bytes < unit_bytes &&
-           (buffer_bytes >= unit_bytes || this->hold_capacity_ < this->unit_out_bytes_);
+           (buffer_bytes >= unit_bytes || this->hold_capacity_ < hold_bytes);
 }
 
 size_t OpusPacketDecoder::get_pending_bytes() const {
@@ -374,7 +376,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
                                       room / bytes_per_frame, samples_written);
             if (result < 0) {
                 bytes_written = 0;
-                this->reset_unit();
+                this->drop_pending();
                 return result;
             }
             bytes_written += samples_written * bytes_per_frame;
@@ -397,7 +399,7 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
                                       this->hold_capacity_ / bytes_per_frame, samples_written);
             if (result < 0) {
                 bytes_written = 0;
-                this->reset_unit();
+                this->drop_pending();
                 return result;
             }
             this->hold_pos_ = 0;

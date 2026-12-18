@@ -140,21 +140,25 @@ enum OggOpusResult : int8_t {
  *       20 ms part of a 40 or 60 ms SILK frame), which needs a holding buffer of
  *       one unit, at most 20 ms. A buffer of at least 20 ms never needs it: a
  *       unit that doesn't fit the space left waits for the next call, and the
- *       audio end trimming hides at the end of the stream is dropped without
- *       being decoded. The holding buffer is allocated only by a call that has
+ *       audio end trimming hides at the end of the stream (or the whole last
+ *       packet, when none of it is shown) is dropped without being decoded.
+ *       The holding buffer is allocated only by a call that has
  *       written no audio yet, and a failure decodes nothing and keeps the packet
  *       in flight (its bytes unconsumed when they are in your input), so the
  *       next call retries it and no audio is lost. The one exception is the rest
  *       of a packet the stream rejects (an invalid granule position), which is
- *       decoded and dropped through a small scratch buffer to keep the decoder
- *       history; if its holding buffer fails, that rest is dropped undecoded and
- *       the call returns the rejection, not an allocation failure.
+ *       decoded and dropped through a 256-byte scratch buffer to keep the
+ *       decoder history, so it allocates the holding buffer even with a buffer
+ *       of 20 ms or more. If that fails, the rest is dropped undecoded and the
+ *       call returns the rejection, not an allocation failure.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
- *       reset() keeps them, and the next stream reuses them, so decoding the
- *       same kind of stream again allocates nothing. Memory grows only when a
- *       later stream needs more than any before it (mono then stereo, or a
- *       multistream layout with more streams), and only then can decode()
+ *       reset() keeps them, the holding buffer included, and the next stream
+ *       reuses them, so decoding the same kind of stream again allocates
+ *       nothing. Memory grows only when a later stream needs more than any
+ *       before it (mono then stereo, a multistream layout with more streams, or
+ *       a longer unit than the holding buffer has held, with an output buffer
+ *       smaller than that unit), and only then can decode()
  *       return OGG_OPUS_ALLOCATION_FAILED after reset(), apart from the
  *       pseudostack on a thread that has none yet. To release the memory,
  *       destroy the decoder.
@@ -438,9 +442,10 @@ public:
      *
      * Resets all internal state, allowing the decoder to be reused for a new
      * stream, which may have a different channel count or channel mapping. All
-     * allocated memory is kept: the demuxer's buffers, the parsed header, and
-     * the Opus decoder state, which the next stream's OpusHead sets up again in
-     * place. A subsequent decode() allocates, and so can return
+     * allocated memory is kept: the demuxer's buffers, the parsed header, the
+     * Opus decoder state, which the next stream's OpusHead sets up again in
+     * place, and the holding buffer, whose pending audio is dropped. A
+     * subsequent decode() allocates, and so can return
      * OGG_OPUS_ALLOCATION_FAILED, only if the new stream needs more memory than
      * any stream before it, or if it runs on a thread that has no libopus
      * pseudostack yet.

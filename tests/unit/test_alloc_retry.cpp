@@ -27,7 +27,6 @@
 // The holding buffer of a packet split across calls, and its failures, are in test_holding_buffer.
 
 #include "micro_opus/ogg_opus_decoder.h"
-#include "micro_opus/opus_packet_decoder.h"
 #include "ogg_mux.h"
 #include "opus.h"
 #include "opus_multistream.h"

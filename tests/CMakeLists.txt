@@ -145,8 +145,8 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_scratch_alloc PRIVATE Threads::Threads)
 
 # Compile the fault-injection hooks (src/test_hooks.h, defined in src/test_hooks.cpp) into this host
-# build only; test_alloc_retry, test_holding_buffer and test_scratch_alloc use them. The ESP-IDF component and the host
-# examples have neither.
+# build only; test_alloc_retry, test_holding_buffer and test_scratch_alloc use them. The ESP-IDF
+# component and the host examples have neither.
 target_compile_definitions(micro_opus PRIVATE MICRO_OPUS_TEST_HOOKS)
 target_sources(micro_opus PRIVATE ${MICRO_OPUS_ROOT}/src/test_hooks.cpp)
 

@@ -65,7 +65,7 @@ cmake -DENABLE_SANITIZERS=ON .. && make
    frame is split further into 20 ms parts with `opus_decode_single_frame_part()`
    (`opus_decode_single_frame_part.patch`), so the holding buffer never exceeds 20 ms. A call
    stops at the first unit that doesn't fit the room left; only a buffer smaller than the unit
-   decodes it into the holding buffer (then filling every call), and the holding buffer grows
+   decodes it into the holding buffer (then filling every call but the packet's last), and it grows
    only in a call that has written nothing, so its failure keeps the packet in flight for a retry
    (`should_stop_filling()` holds the rule; `OggOpusDecoder` checks it before each pull).
    `OggOpusDecoder` drops an end-trimmed tail undecoded. So a 20 ms buffer never allocates it,

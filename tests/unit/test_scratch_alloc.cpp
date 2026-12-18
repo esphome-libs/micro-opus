@@ -862,8 +862,9 @@ bool test_held_output(const Packets& packets) {
         return false;
     }
 
-    // Concealment of 40 ms into half a frame: the first 20 ms needs the holding buffer (a unit
-    // that doesn't fit a buffer already holding output waits for the next call instead)
+    // Concealment of 40 ms into half a frame: the buffer is smaller than a 20 ms unit, so the
+    // first unit goes through the holding buffer, which conceal_loss() allocates before it
+    // conceals anything
     constexpr size_t PLC_SAMPLES = static_cast<size_t>(FRAME_SIZE) * 2;
     Bytes ref_plc(STEREO_FRAME_BYTES * 2);
     if (reference.conceal_loss(ref_plc.data(), ref_plc.size(), PLC_SAMPLES, written) !=

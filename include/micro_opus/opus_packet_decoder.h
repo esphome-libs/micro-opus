@@ -263,11 +263,13 @@ public:
     /// @brief Reset the decoder's inter-packet state, ready for a new stream
     ///
     /// Clears the libopus decoder's internal history (the state carried between consecutive
-    /// packets), the required-output-bytes counter, and any pending output. The configured sample
-    /// rate, channel count and output gain, and the allocated memory, are preserved, so the next
-    /// decode() does not re-allocate or return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (unless
-    /// the decoder was never initialized, or it runs on a thread that has no libopus pseudostack
-    /// yet). To release the memory, destroy the instance.
+    /// packets), the required-output-bytes counter, and any pending output (a packet in flight is
+    /// given up, as with drop_pending()). The configured sample rate, channel count and output
+    /// gain, and the allocated memory (the decoder state and the holding buffer), are preserved, so
+    /// the next decode() does not re-allocate or return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED
+    /// (unless the decoder was never initialized, it runs on a thread that has no libopus
+    /// pseudostack yet, or an output buffer smaller than a unit meets a longer unit than the
+    /// holding buffer has held). To release the memory, destroy the instance.
     void reset();
 
     /// @brief Reset for a new stream with a different sample rate or channel count
@@ -313,12 +315,13 @@ public:
     /// If the packet does not fit in the output buffer, the call writes as many whole units as fit
     /// (see get_pending_bytes()) and the rest stays pending: the room after the last whole unit is
     /// left unused, and the next call starts with the next unit. Only a buffer smaller than a unit
-    /// takes part of one, through the holding buffer, and then every call fills it. While units of
-    /// the packet are left to decode, bytes_consumed is 0: pass the same packet again (the same
-    /// bytes; it may have moved) and each call writes more of it. The decoder keeps no copy, so the
-    /// packet's bytes must stay available until bytes_consumed is nonzero. A different packet in
-    /// its place is refused with OPUS_PACKET_DECODER_ERROR_INPUT_INVALID when its length or TOC
-    /// byte differs; other differences can't be detected and corrupt the audio.
+    /// takes part of one, through the holding buffer, and then every call fills it except near the
+    /// packet's end (see get_pending_bytes()). While units of the packet are left to decode,
+    /// bytes_consumed is 0: pass the same packet again (the same bytes; it may have moved) and each
+    /// call writes more of it. The decoder keeps no copy, so the packet's bytes must stay available
+    /// until bytes_consumed is nonzero. A different packet in its place is refused with
+    /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID when its length or TOC byte differs; other
+    /// differences can't be detected and corrupt the audio.
     ///
     /// Once every unit of the packet is decoded, bytes_consumed is its length, even if output is
     /// still pending (the last unit, waiting in the holding buffer, or concealment from
@@ -426,9 +429,11 @@ public:
     ///       60 ms SILK frame. A call writes whole units and stops at the first that doesn't fit
     ///       the space left, leaving that space unused. Only an output buffer smaller than a unit
     ///       takes part of one, through a holding buffer of one unit, at most 20 ms (3840 bytes at
-    ///       48 kHz stereo), and then fills every call: a buffer of at least 20 ms at the output
-    ///       rate never allocates it. The holding buffer is allocated (or grown) only in a call
-    ///       that has written nothing yet. That allocation can fail with
+    ///       48 kHz stereo). Such a buffer is filled on every call except near the end: the call
+    ///       that writes the packet's last bytes, and for conceal_loss(), whose last unit can be
+    ///       shorter, the call before it. A buffer of at least 20 ms at the output rate never
+    ///       allocates the holding buffer, which is allocated (or grown) only in a call that has
+    ///       written nothing yet. That allocation can fail with
     ///       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which writes nothing and keeps the packet
     ///       in flight for a retry (see OpusPacketResult). Units left for later calls are decoded
     ///       from the packet passed again (see decode()), never from a copy.
@@ -440,26 +445,31 @@ public:
     ///
     /// For a caller that won't retry a packet left in flight, such as after
     /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the holding buffer: the next decode() takes
-    /// a new packet. Unlike reset(), the libopus state keeps what was decoded so far (any units of
-    /// the dropped packet already decoded included), so the next packet decodes as after a lost
-    /// one; call conceal_loss() first to fill the gap. A no-op when nothing is pending.
+    /// a new packet. Unlike reset(), the libopus history is kept. It includes every unit decoded so
+    /// far, also one whose output was still waiting in the holding buffer and is discarded here;
+    /// the units not yet decoded are skipped, so the next packet follows a gap in the audio, as
+    /// after a lost packet. A no-op when nothing is pending.
     void drop_pending();
 
     /// @brief Whether to stop filling a buffer instead of making another decode() call into it
     ///
     /// For a caller that writes several decode() calls into one buffer, each given the room the
     /// ones before left (as OggOpusDecoder does). Each call decides for itself and can't see the
-    /// output before it, so check this before every call after the first: true means the next
-    /// unit doesn't fit room_bytes, and the call would split it through the holding buffer although
+    /// output before it, so check this before every call after the first. True means the next call
+    /// can't write anything (room_bytes is below get_pcm_format().min_output_bytes()), or the next
+    /// unit doesn't fit room_bytes, so the call would split it through the holding buffer although
     /// the whole buffer can take it on the next fill, or although the holding buffer would have to
     /// grow (decode() makes that allocation only with nothing written, so its failure loses
-    /// nothing). decode() itself stops by the same rule within one call.
+    /// nothing). With no packet in flight the next packet's first unit is not known yet, so it is
+    /// taken to be 20 ms, the largest: a call for a new packet is never split into room below
+    /// 20 ms, even when that packet's units would have fit. decode() itself stops by the same
+    /// rule within one call.
     ///
     /// @param buffer_bytes Size of the whole buffer being filled
     /// @param room_bytes Bytes left in it
-    /// @return true to hand the buffer on now; false when another call makes progress at no cost
-    ///         (or nothing of a packet is pending)
-    bool should_stop_filling(size_t buffer_bytes, size_t room_bytes) const;
+    /// @return true to hand the buffer on now; false when another call writes more of the output
+    ///         without allocating
+    MICRO_OPUS_NODISCARD bool should_stop_filling(size_t buffer_bytes, size_t room_bytes) const;
 
 private:
     // ========================================
@@ -487,9 +497,6 @@ private:
     /// @brief Grow hold_ to at least needed bytes (contents are not kept)
     bool ensure_hold(size_t needed);
 
-    /// @brief Drop the packet in flight and its pending output, keeping the buffers
-    void reset_unit();
-
     /// @brief Output bytes of the next unit to decode: a frame of the packet in flight, or a
     /// conceal_loss() unit (the last of which may be shorter)
     size_t next_unit_bytes() const {
@@ -497,6 +504,12 @@ private:
             return this->plc_last_samples_ * this->output_frame_bytes();
         }
         return this->unit_out_bytes_;
+    }
+
+    /// @brief Output bytes of the largest unit, 20 ms at the output rate
+    size_t max_unit_bytes() const {
+        constexpr uint32_t UNITS_PER_SECOND = 50U;  // A unit is at most 20 ms
+        return (this->pcm_format_.sample_rate() / UNITS_PER_SECOND) * this->output_frame_bytes();
     }
 
     /// @brief Bytes in one output frame
