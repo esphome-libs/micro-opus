@@ -101,7 +101,7 @@ OggOpusResult map_packet_decoder_result(OpusPacketResult result) {
 // of the packet is left in flight (a failed holding buffer would keep it there).
 OpusPacketResult discard_pending(OpusPacketDecoder& packet_decoder, const uint8_t* packet,
                                  size_t packet_len) {
-    uint8_t discard[DISCARD_SCRATCH_BYTES];
+    alignas(int16_t) uint8_t discard[DISCARD_SCRATCH_BYTES];  // Written as int16_t PCM
     while (packet_decoder.get_pending_bytes() > 0) {
         size_t discarded_bytes = 0;
         size_t consumed = 0;
@@ -708,9 +708,9 @@ OggOpusResult OggOpusDecoder::emit_audio(size_t first_piece_bytes, const uint8_t
     // any later packet, and reset() clears the history for a new stream. So past the first decode
     // of the packet (in handle_audio_packet(), before the window is known), the tail costs no
     // decoding and no holding buffer, which can't fail and lose the visible samples of this call.
+    // With nothing pending, the flight flags are cleared below.
     if (window_pos_ >= window_hi_) {
         packet_decoder_->drop_pending();
-        flight_needs_packet_ = false;
     }
 
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;

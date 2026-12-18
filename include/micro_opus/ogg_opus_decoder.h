@@ -139,10 +139,11 @@ enum OggOpusResult : int8_t {
  *       can with an output buffer smaller than one unit (an Opus frame, or a
  *       20 ms part of a 40 or 60 ms SILK frame), which needs a holding buffer of
  *       one unit, at most 20 ms. A buffer of at least 20 ms never needs it: a
- *       unit that doesn't fit the space left waits for the next call, and of a
- *       packet that end trimming shortens (or hides entirely, as the stream's
- *       last), only what the call that reads it decodes first, before the
- *       window is known, is decoded: the rest is dropped undecoded. The
+ *       unit that doesn't fit the space left waits for the next call, and the
+ *       tail that end trimming cuts from the stream's last packet (or all of
+ *       it, when none is shown) is decoded only as far as the packet's first
+ *       decode reaches, before the trimming is known: the rest of the tail is
+ *       dropped undecoded, while the visible part decodes as usual. The
  *       holding buffer is allocated only by a call that has written no audio
  *       yet, and a failure decodes nothing and keeps the packet in flight (its
  *       bytes unconsumed when they are in your input), so the next call
@@ -329,15 +330,19 @@ public:
      *       first, then the Opus decoder state once audio decoding begins
      *       (deferred to the first audio packet for mono/stereo). For mono/stereo
      *       with an output buffer smaller than one unit (at most 20 ms), a later
-     *       packet with larger units grows the holding buffer too, as can the
-     *       discard of a packet the stream rejects, with any output buffer. If an allocation
-     *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
-     *       uninitialized; subsequent calls retry until it succeeds (for the
-     *       mono/stereo decoder state, the packet that call read is discarded; a
-     *       holding buffer failure keeps its packet in flight; see the class-level
-     *       Lazy Allocation note). libopus' pseudostack is allocated the same way,
-     *       once per thread, and a failure there consumes no input. Advance the
-     *       input by bytes_consumed before retrying, as after any call.
+     *       packet with larger units grows the holding buffer too. If an
+     *       allocation fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that
+     *       resource uninitialized; subsequent calls retry until it succeeds (for
+     *       the mono/stereo decoder state, the packet that call read is
+     *       discarded; a holding buffer failure keeps its packet in flight; see
+     *       the class-level Lazy Allocation note). The one exception is the
+     *       discard of a packet the stream rejects, which can allocate (or grow)
+     *       the holding buffer with any output buffer: if that fails, the call
+     *       returns the rejection, not OGG_OPUS_ALLOCATION_FAILED, and the rest
+     *       of that packet is dropped undecoded, with nothing to retry. libopus'
+     *       pseudostack is allocated the same way, once per thread, and a failure
+     *       there consumes no input. Advance the input by bytes_consumed before
+     *       retrying, as after any call.
      *
      * @note **Parameter Validation**: input may be null only when input_len is 0. The output
      *       pointer may be null during header parsing but not once decoding begins.

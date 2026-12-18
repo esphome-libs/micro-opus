@@ -180,8 +180,8 @@ public:
  *       ESP32 per the OPUS_STATE_MEMORY_PREFERENCE Kconfig. If allocation fails, that call returns
  *       OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED and the decoder stays uninitialized; later
  *       calls retry. libopus' pseudostack is allocated by the first libopus call on each thread
- * that needs it (an encode or decode), so a decoder moved to a new thread can return the same
- *       retryable error there, consuming nothing.
+ *       that needs it (an encode or decode), so a decoder moved to a new thread can return the
+ *       same retryable error there, consuming nothing.
  *
  * @note Memory: Allocations live until the decoder is destroyed. reset() keeps them, so a decoder
  *       reused across streams allocates only when something needs more than before: the state
@@ -334,9 +334,8 @@ public:
     ///              the packet while it writes PCM.
     /// @param input_len Number of bytes in the packet (must not be 0, except as above)
     /// @param output Pointer to the output buffer (must not be nullptr). Must be aligned for
-    /// int16_t
-    ///               access (2-byte alignment); buffers from new/malloc/heap_caps_malloc satisfy
-    ///               this.
+    ///               int16_t access (2-byte alignment); buffers from new/malloc/heap_caps_malloc
+    ///               satisfy this.
     /// @param output_size_bytes Number of bytes available in the output buffer (at least
     ///                          get_pcm_format().min_output_bytes())
     /// @param[out] bytes_written Number of PCM bytes written (total across all channels; e.g. a
@@ -507,8 +506,8 @@ private:
         return this->unit_out_bytes_;
     }
 
-    /// @brief Units per second at their largest: a unit is at most 20 ms, and conceal_loss()
-    /// conceals in units of exactly 20 ms (but the last)
+    /// @brief Units per second when units are at their largest (20 ms); conceal_loss() uses
+    /// exactly this unit, all but its last
     static constexpr uint32_t UNITS_PER_SECOND = 50U;
 
     /// @brief Output bytes of the largest unit, 20 ms at the output rate

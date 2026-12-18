@@ -68,8 +68,8 @@ cmake -DENABLE_SANITIZERS=ON .. && make
    decodes it into the holding buffer (then filling every call but the packet's last, and for
    concealment with a shorter last unit, maybe the one before). The holding buffer grows only in a
    call that has written nothing, so its failure keeps the packet in flight for a retry
-   (`should_stop_filling()` holds the rule; `OggOpusDecoder` checks it before each pull after one
-   that wrote output). `OggOpusDecoder` drops an end-trimmed tail (past the first decode) undecoded.
+   (`should_stop_filling()` holds the rule; `OggOpusDecoder` checks it before each pull once the
+   call has written visible audio). `OggOpusDecoder` drops an end-trimmed tail (past the first decode) undecoded.
    So a buffer of at least 20 ms never allocates the holding buffer, except to discard the rest of a
    packet the stream rejects (decoded to keep the history).
    Packets are never copied: `OpusPacketDecoder` callers pass the same packet again until
@@ -150,7 +150,7 @@ git add lib/opus
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_partial_output`,
-  `test_decode_single_frame`, `ctest -L conformance`, and
+  `test_holding_buffer`, `test_decode_single_frame`, `ctest -L conformance`, and
   `host_examples/opus_to_wav/test_partial_output.py`. The one exception is float soft clipping,
   which runs per unit, so audio past full scale can differ
 - **Only a 40/60 ms SILK frame splits below a frame** - libopus decodes it as 20 ms SILK frames,

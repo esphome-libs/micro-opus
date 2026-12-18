@@ -97,6 +97,10 @@ bool OpusPacketDecoder::ensure_hold(size_t needed) {
     return ok;
 }
 
+// ============================================================================
+// Output Buffer Helpers
+// ============================================================================
+
 bool OpusPacketDecoder::should_stop_filling(size_t buffer_bytes, size_t room_bytes) const {
     if (room_bytes < this->output_frame_bytes()) {
         return true;  // decode() would refuse it
