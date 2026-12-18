@@ -36,8 +36,8 @@ static void print_usage(const char* program_name) {
               << " <input.opus> <output.wav> [--output-frames <n>] [--chunk-size <bytes>]\n";
     std::cerr << "\nConverts an Ogg Opus file to WAV format.\n";
     std::cerr << "\n  --output-frames <n>    Give decode() an output buffer of exactly n frames\n";
-    std::cerr << "                         (1 to 65536) instead of one sized for a whole packet,\n";
-    std::cerr << "                         so packets are output across several calls.\n";
+    std::cerr << "                         (at least 20 ms at the stream's rate, at most 65536),\n";
+    std::cerr << "                         so longer packets are output across several calls.\n";
     std::cerr << "  --chunk-size <bytes>   Bytes of input read and fed per round (default "
               << DEFAULT_CHUNK_SIZE << ").\n";
 }
@@ -172,6 +172,13 @@ int main(int argc, char* argv[]) {
                     std::cout << "  Pre-skip: " << decoder.get_pre_skip() << " samples\n";
 
                     if (output_frames > 0) {
+                        // The decoder's minimum for mono and stereo streams: 20 ms per call
+                        const size_t min_frames = sample_rate / 50;
+                        if (output_frames < min_frames) {
+                            std::cerr << "Error: --output-frames must be at least " << min_frames
+                                      << " (20 ms at " << sample_rate << " Hz)\n";
+                            return 1;
+                        }
                         pcm_buffer.assign(output_frames * channels, 0);
                         std::cout << "  Output buffer: " << output_frames << " frames ("
                                   << pcm_buffer.size() * sizeof(int16_t) << " bytes)\n";

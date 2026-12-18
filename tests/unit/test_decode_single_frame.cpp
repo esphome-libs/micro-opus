@@ -564,8 +564,7 @@ micro_opus::OpusPacketResult decode_from_copy(micro_opus::OpusPacketDecoder& dec
 }
 
 // The mode-switch stream through OpusPacketDecoder with buffers smaller than a packet (so split
-// SILK frames decode in 20 ms units, some through the holding buffer and across calls) must give
-// the bytes a whole-packet buffer gives
+// SILK frames decode in 20 ms units across calls) must give the bytes a whole-packet buffer gives
 void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
                                uint8_t out_channels, opus_int32 rate) {
     std::printf("OpusPacketDecoder, mode switches, %s output at %d Hz\n",
@@ -585,7 +584,7 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
-                // The same packet again, from a fresh copy (ignored once only held output is left)
+                // The same packet again, from a fresh copy
                 if (guard > 10000 ||
                     decode_from_copy(decoder, packet, out, written, consumed, retired) !=
                         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
@@ -599,9 +598,10 @@ void test_packet_decoder_parts(const std::vector<std::vector<uint8_t>>& packets,
     };
     std::vector<uint8_t> reference;
     check(run(120 * ms * frame_bytes, reference), "whole-packet buffer decodes");
-    // 10 ms, 25 ms (part of a 20 ms unit left over each call), one 20 ms unit, and 4 frames
-    const size_t sizes[] = {10 * ms * frame_bytes, 25 * ms * frame_bytes, 20 * ms * frame_bytes,
-                            4 * frame_bytes};
+    // One 20 ms unit, 20 ms and a frame, 25 ms (room left over each call that the next unit
+    // doesn't fit), and 50 ms (two units, then the third on the next call)
+    const size_t sizes[] = {20 * ms * frame_bytes, (20 * ms + 1) * frame_bytes,
+                            25 * ms * frame_bytes, 50 * ms * frame_bytes};
     for (const size_t buffer_bytes : sizes) {
         std::vector<uint8_t> pcm;
         char message[120];
@@ -664,9 +664,9 @@ void test_corrupt_split_frames(const std::vector<std::vector<uint8_t>>& packets)
 }
 
 // A single 60 ms SILK frame in a code 3 packet with padding, as CBR encoders make, through
-// OpusPacketDecoder with buffers smaller than the frame: its parts span calls, each passing the
-// packet again (a fresh copy, scrambled after the call). The output must match a whole-packet
-// buffer.
+// OpusPacketDecoder with buffers of 20 ms or more but smaller than the frame: its parts span
+// calls, each passing the packet again (a fresh copy, scrambled after the call). The output must
+// match a whole-packet buffer.
 void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
                               uint8_t out_channels) {
     std::printf("Padded single-frame 60 ms SILK packets, %s output\n",
@@ -700,7 +700,7 @@ void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
             }
             pcm.insert(pcm.end(), out.begin(), out.begin() + static_cast<std::ptrdiff_t>(written));
             for (int guard = 0; decoder.get_pending_bytes() > 0; ++guard) {
-                // The same packet again, from a fresh copy (ignored once only held output is left)
+                // The same packet again, from a fresh copy
                 if (guard > 1000 ||
                     decode_from_copy(decoder, packet, out, written, consumed, retired) !=
                         micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
@@ -716,7 +716,8 @@ void test_padded_single_frame(const std::vector<std::vector<uint8_t>>& packets,
     check(run(static_cast<size_t>(5760) * frame_bytes, reference) &&
               reference.size() == padded.size() * 2880 * frame_bytes,
           "padded: whole-packet buffer decodes 60 ms per packet");
-    const size_t buffer_samples[] = {480, 960, 1200};
+    // 20 ms, 25 ms, and 40 ms and a frame
+    const size_t buffer_samples[] = {960, 1200, 1921};
     for (const size_t samples : buffer_samples) {
         std::vector<uint8_t> pcm;
         char message[120];
