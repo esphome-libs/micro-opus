@@ -50,22 +50,20 @@ namespace micro_opus {
 /// Non-negative values (>= 0) indicate success, negative values indicate errors. Three errors
 /// consume nothing (bytes_consumed 0) and keep the current packet:
 /// OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL (retry with a buffer of at least
-/// PcmFormat::min_output_bytes()), OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder
-/// state or libopus' pseudostack (retry the same call), and OPUS_PACKET_DECODER_ERROR_INPUT_INVALID
-/// (the arguments must change: repeating the call repeats the error). INPUT_INVALID also refuses a
-/// packet passed again in place of one still in flight (no packet, or another length or TOC; see
-/// decode()): pass that packet again, or reset() to give it up; until then every later packet is
-/// refused the same way. Any other error discards the current packet (bytes_consumed is its length,
-/// as for a packet fully decoded) and leaves the decoder usable for the next one.
+/// PcmFormat::min_output_bytes(), 20 ms), OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the
+/// decoder state or libopus' pseudostack (retry the same call), and
+/// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID (the arguments must change: repeating the call repeats
+/// the error). INPUT_INVALID also refuses a packet passed again in place of one still in flight (no
+/// packet, or another length or TOC; see decode()): pass that packet again, or reset() to give it
+/// up; until then every later packet is refused the same way. Any other error discards the current
+/// packet (bytes_consumed is its length, as for a packet fully decoded) and leaves the decoder
+/// usable for the next one.
 ///
-/// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the decoder state (on first use, before any
-/// audio) can be retried with the same packet. So can one for libopus' pseudostack, which libopus
-/// allocates on the first call on a thread that needs it, such as an encode or decode (once per
-/// process in NONTHREADSAFE_PSEUDOSTACK mode): it is checked before anything else, so a packet in
-/// flight stays in flight. For the holding buffer of a
-/// packet decoded across calls (see get_pending_bytes()), part of the packet may already have been
-/// decoded, so the decoder history no longer matches the stream: treat the stream as failed, and
-/// stop or reset() before decoding more.
+/// The decoder allocates only its libopus state (on first use, before any audio) and, through
+/// libopus, the pseudostack (on the first call on a thread that needs it, such as an encode or
+/// decode; once per process in NONTHREADSAFE_PSEUDOSTACK mode). Both are checked before anything
+/// else, so OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED changes nothing: retry the same call, with
+/// the same packet, and a packet in flight stays in flight.
 ///
 /// This is a pre-framed decoder: the output format is supplied at construction (so there is no
 /// "format ready" event), each call is handed exactly one complete packet (so input is never
@@ -82,11 +80,11 @@ enum OpusPacketResult : int8_t {
 
     // Errors (< 0)
     OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL =
-        -1,  // Output buffer can't hold one frame (num_channels() * 2 bytes)
+        -1,  // Output buffer smaller than 20 ms (PcmFormat::min_output_bytes())
     OPUS_PACKET_DECODER_ERROR_INPUT_INVALID =
         -2,  // Null/empty packet, invalid arguments, or not the packet in flight passed again
     OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED =
-        -3,  // An allocation failed: decoder state (first use), pseudostack, or holding buffer
+        -3,  // An allocation failed: decoder state (first use) or libopus' pseudostack
     OPUS_PACKET_DECODER_ERROR_DECODE_FAILED = -4  // libopus rejected the packet (corrupt/invalid)
 };
 
@@ -121,7 +119,7 @@ public:
     /// @brief Output buffer size, in bytes, that holds any packet in one decode() call
     ///
     /// Sized for the Opus worst case, a 120 ms packet. Smaller buffers, down to
-    /// min_output_bytes(), also work; see OpusPacketDecoder::decode().
+    /// min_output_bytes() (20 ms), also work; see OpusPacketDecoder::decode().
     /// @return Output buffer size in bytes (all channels)
     uint32_t max_output_bytes() const {
         constexpr uint32_t MS_PER_SECOND = 1000U;
@@ -129,10 +127,16 @@ public:
         return (this->sample_rate_ / MS_PER_SECOND * MAX_PACKET_DURATION_MS) * this->num_channels_ *
                this->bytes_per_sample();
     }
-    /// @brief Smallest output buffer decode() accepts, in bytes: one sample per channel
-    /// @return One frame in bytes (all channels)
+    /// @brief Smallest output buffer decode() and conceal_loss() accept, in bytes: 20 ms
+    ///
+    /// 20 ms is the longest unit the decoder writes (an Opus frame, or a 20 ms part of a 40 or
+    /// 60 ms SILK frame), so a buffer of at least this size always makes progress, with no
+    /// allocation: 3840 bytes at 48 kHz stereo, 320 at 8 kHz mono.
+    /// @return 20 ms of output in bytes (all channels)
     uint32_t min_output_bytes() const {
-        return this->num_channels_ * this->bytes_per_sample();
+        constexpr uint32_t UNITS_PER_SECOND = 50U;  // 20 ms
+        return (this->sample_rate_ / UNITS_PER_SECOND) * this->num_channels_ *
+               this->bytes_per_sample();
     }
     /// @brief Number of output channels (1 = mono, 2 = stereo)
     /// @return Output channel count
@@ -181,28 +185,32 @@ public:
  * that needs it (an encode or decode), so a decoder moved to a new thread can return the same
  *       retryable error there, consuming nothing.
  *
- * @note Memory: Allocations live until the decoder is destroyed. reset() keeps them, so a decoder
- *       reused across streams allocates only when something needs more than before: the state
- *       after a switch from mono to stereo, or the holding buffer of a packet decoded one unit at a
- *       time (see get_pending_bytes()). The decoder never copies a packet. To release the memory,
- *       destroy the decoder.
+ * @note Memory: the libopus state is the decoder's only allocation (libopus' per-thread
+ *       pseudostack aside; see Lazy Allocation), and it lives until the decoder is destroyed.
+ *       reset() keeps it, so a decoder reused across streams allocates only after a switch
+ *       from mono to stereo. Output goes straight into the caller's buffer: the decoder never
+ *       copies a packet or holds decoded audio. To release the memory, destroy the decoder.
  *
  * @note Channels: mono and stereo only (Opus channel mapping family 0). A raw stream provides no
  *       channel mapping table, which multistream (> 2 channels) decoding would require.
  *
  * Usage:
  * 1. Construct with the stream's sample rate and channel count (constructor always succeeds)
- * 2. Size an output buffer from get_pcm_format().max_output_bytes() (or grow lazily; see below)
+ * 2. Size an output buffer of at least get_pcm_format().min_output_bytes() (20 ms), up to
+ *    max_output_bytes() (120 ms, any packet in one call)
  * 3. Call decode() with one complete Opus packet per call
  * 4. Check the return value: result < 0 means error; OPUS_PACKET_DECODER_SUCCESS yields
  * bytes_written
  * 5. Move on to the next packet once bytes_consumed is nonzero; until then, pass the same packet
  *    again
  *
- * A buffer smaller than max_output_bytes() also works: a packet that doesn't fit takes several
- * calls, each passing the same packet (bytes_consumed stays 0 until all of its units are
- * decoded). Once the last packet is consumed, drain what is still pending with
- * decode(nullptr, 0, ...) while get_pending_bytes() is nonzero.
+ * The contract: pass an output buffer of at least 20 ms on every call and advance the input by
+ * bytes_consumed. That always works, with no allocation beyond the decoder state and the
+ * pseudostack. A packet longer than the buffer takes several calls, each passing the same packet
+ * (bytes_consumed stays 0 until its last unit is decoded); once it is consumed, nothing of it is
+ * left. Only concealment longer
+ * than the buffer leaves output to drain with decode(nullptr, 0, ...) while get_pending_bytes() is
+ * nonzero.
  *
  * Example:
  * @code
@@ -211,20 +219,29 @@ public:
  * const auto& fmt = decoder.get_pcm_format();
  * // int16_t buffer: naturally aligned for the decoder's 16-bit PCM output. The API stays byte-
  * // oriented, so cast to uint8_t* and pass the size in bytes at the call site.
- * std::vector<int16_t> pcm(fmt.max_output_bytes() / sizeof(int16_t));
+ * // 20 ms, the smallest buffer that always works (3840 bytes here)
+ * std::vector<int16_t> pcm(fmt.min_output_bytes() / sizeof(int16_t));
  *
  * for (const Packet& p : packets) {
- *     size_t bytes_written = 0;
  *     size_t bytes_consumed = 0;
- *     auto result = decoder.decode(p.data, p.size, reinterpret_cast<uint8_t*>(pcm.data()),
- *                                  pcm.size() * sizeof(int16_t), bytes_written, bytes_consumed);
- *     if (result < 0) {
- *         break;  // With the buffer sized above, OUTPUT_BUFFER_TOO_SMALL never fires
+ *     while (bytes_consumed == 0) {  // A packet longer than 20 ms takes several calls
+ *         size_t bytes_written = 0;
+ *         auto result = decoder.decode(p.data, p.size, reinterpret_cast<uint8_t*>(pcm.data()),
+ *                                      pcm.size() * sizeof(int16_t), bytes_written,
+ *                                      bytes_consumed);
+ *         if (result == micro_opus::OPUS_PACKET_DECODER_ERROR_DECODE_FAILED) {
+ *             break;  // The packet is dropped (bytes_consumed is its length); go on to the next
+ *         }
+ *         if (result < 0) {
+ *             // ALLOCATION_FAILED consumed nothing: the same call can be retried later. Moving
+ *             // on to another packet instead leaves this one in flight, and every later packet
+ *             // is refused (INPUT_INVALID) until reset().
+ *             return handle_error(result);
+ *         }
+ *         // bytes_written is the total across all channels; e.g. 20 ms of stereo at 48 kHz
+ *         // is 960 frames => 1920 samples => 3840 bytes.
+ *         process_audio(pcm.data(), bytes_written / sizeof(int16_t));
  *     }
- *     // With the buffer sized above, every packet is consumed in one call
- *     // bytes_written is the total across all channels; e.g. a 20 ms stereo packet at 48 kHz
- *     // is 960 frames => 1920 samples => 3840 bytes.
- *     process_audio(pcm.data(), bytes_written / sizeof(int16_t));
  * }
  * @endcode
  */
@@ -274,9 +291,8 @@ public:
     /// libopus state is re-initialized for the new format on the next decode() (or
     /// conceal_loss()), in the existing memory when it is large enough: only a switch from mono to
     /// stereo on a decoder that has never decoded stereo grows it, so only that call can return
-    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the state. (With an output buffer smaller
-    /// than one unit, the holding buffer grows as it would for any larger unit.) The
-    /// output gain is kept.
+    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED for the state. The output gain is kept, and
+    /// min_output_bytes() follows the new format.
     ///
     /// @param sample_rate Output sample rate in Hz; same values as the constructor
     /// @param channels Output channel count: 1 (mono) or 2 (stereo)
@@ -309,33 +325,36 @@ public:
     /// signed PCM,
     /// interleaved in channel order.
     ///
-    /// If the packet does not fit in the output buffer, the call writes as many whole frames as fit
-    /// and the rest stays pending. While units of the packet are left to decode, bytes_consumed is
-    /// 0: pass the same packet again (the same bytes; it may have moved) and each call writes more
-    /// of it. The decoder keeps no copy, so
-    /// the packet's bytes must stay available until bytes_consumed is nonzero. A different packet
-    /// in its place is refused with OPUS_PACKET_DECODER_ERROR_INPUT_INVALID when its length or TOC
-    /// byte differs; other differences can't be detected and corrupt the audio.
+    /// The output buffer must hold at least 20 ms (get_pcm_format().min_output_bytes()); a smaller
+    /// one is refused with OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL, consuming nothing. A
+    /// packet that fits is decoded in one call. One that doesn't is decoded unit by unit, straight
+    /// into the buffer: a unit is an Opus frame (at most 20 ms) or a 20 ms part of a 40 or 60 ms
+    /// SILK frame. Each call decodes whole units while the next one fits the room left, so it
+    /// always decodes at least one, and never splits one. While units of the packet are left,
+    /// bytes_consumed is 0: pass the same packet again (the same bytes; it may have moved) and each
+    /// call writes more of it. The decoder keeps no copy, so the packet's bytes must stay available
+    /// until bytes_consumed is nonzero. A different packet in its place is refused with
+    /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID when its length or TOC byte differs; other
+    /// differences can't be detected and corrupt the audio. Once bytes_consumed is the packet's
+    /// length, all of its audio has been written.
     ///
-    /// Once every unit of the packet is decoded, bytes_consumed is its length, even if output is
-    /// still pending (the last unit, waiting in the holding buffer, or concealment from
-    /// conceal_loss()). Such output needs no input: decode() writes it and ignores its input
-    /// (bytes_consumed 0), so pass the packet it ignored again on the next call, or nullptr with
-    /// input_len 0 at the end of the stream.
+    /// While concealment from conceal_loss() is left to write, decode() writes it and ignores its
+    /// input (bytes_consumed 0): pass the packet it ignored again on the next call, or nullptr with
+    /// input_len 0.
     ///
-    /// @param input Pointer to the Opus packet (must not be nullptr, except while only output that
-    ///              needs no input is pending; see above). Must not overlap output: libopus reads
-    ///              the packet while it writes PCM.
+    /// @param input Pointer to the Opus packet (must not be nullptr, except while concealment is
+    ///              left to write; see above). Must not overlap output: libopus reads the packet
+    ///              while it writes PCM.
     /// @param input_len Number of bytes in the packet (must not be 0, except as above)
     /// @param output Pointer to the output buffer (must not be nullptr). Must be aligned for
     /// int16_t
     ///               access (2-byte alignment); buffers from new/malloc/heap_caps_malloc satisfy
     ///               this.
     /// @param output_size_bytes Number of bytes available in the output buffer (at least
-    ///                          get_pcm_format().min_output_bytes())
+    ///                          get_pcm_format().min_output_bytes(), 20 ms)
     /// @param[out] bytes_written Number of PCM bytes written (total across all channels; e.g. a
     ///                           stereo packet of 960 frames => 1920 samples => 3840 bytes). Set to
-    ///                           0 on any error.
+    ///                           0 on any error; the buffer's contents are then unspecified.
     /// @param[out] bytes_consumed input_len once the packet is done with (fully decoded, or
     ///                            dropped by an error), else 0: pass the same packet again. See
     ///                            OpusPacketResult for errors.
@@ -345,9 +364,10 @@ public:
     /// @note output_size_bytes and bytes_written are both in bytes, matching the output buffer's
     /// unit.
     /// @note Floating-point builds soft-clip a packet per unit (each Opus frame, or each 20 ms part
-    ///       of a 40 or 60 ms SILK frame) when it is split across calls, or always when the
-    ///       pseudostack is below 69632 bytes (such a build decodes one unit at a time to stay
-    ///       within it), so audio exceeding full scale can differ from a whole-packet decode.
+    ///       of a 40 or 60 ms SILK frame) when it doesn't fit the buffer, or always when the
+    ///       pseudostack is below 69632 bytes or in alloca mode (such a build decodes one unit at
+    ///       a time to stay within it), so audio exceeding full scale can differ from a
+    ///       whole-packet decode.
     MICRO_OPUS_NODISCARD OpusPacketResult decode(const uint8_t* input, size_t input_len,
                                                  uint8_t* output, size_t output_size_bytes,
                                                  size_t& bytes_written, size_t& bytes_consumed);
@@ -358,20 +378,20 @@ public:
     /// frame of audio from the decoder's recent history. The decoder state advances as if the lost
     /// packet had been decoded, keeping later packets aligned.
     ///
-    /// As with decode(), output that does not fit stays pending. Returns
-    /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID if output from an earlier packet is still pending.
+    /// Spans longer than 20 ms are concealed in 20 ms units (the last may be shorter), so
+    /// concealing a long gap needs no more working memory (pseudostack) than 20 ms does, and the
+    /// audio matches one libopus call. As with decode(), each call writes whole units while the
+    /// next fits the room left; the rest is written by the next decode() calls (pass
+    /// decode(nullptr, 0, ...) while get_pending_bytes() is nonzero). Returns
+    /// OPUS_PACKET_DECODER_ERROR_INPUT_INVALID while units of a packet or of an earlier
+    /// concealment are left.
     ///
-    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (the decoder state, libopus' pseudostack, or the
-    /// holding buffer this call needs, all allocated before anything is concealed) conceals nothing
-    /// and leaves the decoder history as it was, so the same call can be retried. A holding buffer
-    /// that fails on a later call that drains the rest of the span drops what is left of it.
+    /// OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED (the decoder state or libopus' pseudostack)
+    /// conceals nothing and leaves the decoder history as it was, so the same call can be retried.
     ///
     /// @param output Pointer to the output buffer (must not be nullptr), aligned for int16_t access
     /// @param output_size_bytes Number of bytes available in the output buffer (at least
-    ///                          get_pcm_format().min_output_bytes())
-    /// Spans longer than 20 ms are concealed in 20 ms steps, so concealing a long gap needs no
-    /// more working memory (pseudostack) than 20 ms does, and the audio matches one libopus call.
-    ///
+    ///                          get_pcm_format().min_output_bytes(), 20 ms)
     /// @param frame_size_samples Number of samples per channel to synthesize: a multiple of
     ///                           2.5 ms at the configured rate (e.g. 960 for 20 ms at 48 kHz),
     ///                           typically the frame size of the surrounding packets. Must not be
@@ -411,19 +431,18 @@ public:
         return this->required_output_bytes_;
     }
 
-    /// @brief Get the bytes of the current packet not yet written (all channels)
+    /// @brief Get the bytes of the packet in flight, or of concealment, not yet written (all
+    /// channels)
     ///
-    /// Nonzero only when the output buffer was smaller than the packet; see decode().
+    /// Nonzero only when the output buffer was smaller than the packet or concealment span; see
+    /// decode(). Nothing is ever pending once a packet is consumed: what is pending is units not
+    /// yet decoded, never decoded audio held back.
     ///
     /// @note A packet that doesn't fit the output buffer is decoded one unit at a time, as is
     ///       every packet in floating-point builds with a pseudostack below 69632 bytes or in
     ///       alloca mode. A unit is an Opus frame of 20 ms or less, or a 20 ms part of a 40 or
-    ///       60 ms SILK frame. Whenever the space left in a call can't take the next unit, the
-    ///       decoder allocates a holding buffer of one unit, at most 20 ms (3840 bytes at 48 kHz
-    ///       stereo); only a buffer that holds a whole packet never needs it. That allocation can
-    ///       fail with OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED, which drops the packet and
-    ///       fails the stream (see OpusPacketResult). Units left for later calls are decoded from
-    ///       the packet passed again (see decode()), never from a copy.
+    ///       60 ms SILK frame. Units left for later calls are decoded from the packet passed again
+    ///       (see decode()), never from a copy.
     ///
     /// @return Pending output in bytes, or 0 when nothing is pending
     size_t get_pending_bytes() const;
@@ -437,9 +456,8 @@ private:
     /// as needed
     OpusPacketResult ensure_decoder();
 
-    /// @brief Write the packet in flight unit by unit until the buffer or the packet ends
-    /// @param packet The caller's packet, or nullptr when no units of a packet are left (only
-    /// hold_ or concealment)
+    /// @brief Write whole units of the packet in flight, or of concealment, while the next one fits
+    /// @param packet The caller's packet, or nullptr for concealment
     OpusPacketResult emit(const uint8_t* packet, size_t packet_len, uint8_t* output, size_t usable,
                           size_t& bytes_written);
 
@@ -451,10 +469,7 @@ private:
     OpusPacketResult decode_one_unit(const uint8_t* packet, size_t packet_len, uint8_t* dest,
                                      size_t dest_samples, size_t& samples_written);
 
-    /// @brief Grow hold_ to at least needed bytes (contents are not kept)
-    bool ensure_hold(size_t needed);
-
-    /// @brief Drop the packet in flight and its pending output, keeping the buffers
+    /// @brief Drop the packet in flight or the concealment left, keeping the decoder state
     void reset_unit();
 
     /// @brief Output bytes of the next unit to decode: a frame of the packet in flight, or a
@@ -490,7 +505,6 @@ private:
     // Owned, lazily allocated with the OPUS_STATE heap preference (so not unique_ptr). Kept across
     // reset(); grown only when a stream needs more.
     void* decoder_state_{nullptr};  // libopus decoder state (opus_decoder_get_size() bytes)
-    uint8_t* hold_{nullptr};        // Decoded unit the caller's buffer could not take
 
     // size_t fields
 
@@ -498,11 +512,8 @@ private:
     size_t required_output_bytes_{0};
 
     size_t decoder_state_capacity_{0};
-    size_t packet_len_{0};  // Length of the packet in flight, checked when it is passed again
-    size_t hold_capacity_{0};
-    size_t hold_pos_{0};  // Undelivered bytes are [hold_pos_, hold_end_)
-    size_t hold_end_{0};
-    size_t unit_out_bytes_{0};     // Output bytes per unit of the packet in flight
+    size_t packet_len_{0};      // Length of the packet in flight, checked when it is passed again
+    size_t unit_out_bytes_{0};  // Output bytes per unit of the packet in flight
     size_t plc_frame_samples_{0};  // conceal_loss() samples per unit (at most 20 ms)
     size_t plc_last_samples_{0};   // conceal_loss() samples in the last unit (the remainder)
 

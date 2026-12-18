@@ -119,12 +119,13 @@ micro_opus_add_unit_test(test_opus_header)       # RFC 7845 OpusHead/OpusTags pa
 micro_opus_add_unit_test(test_raw_packet)        # OpusPacketDecoder round-trip + error paths
 micro_opus_add_unit_test(test_silent_channels)   # OggOpusDecoder channel mapping family 1 (255)
 micro_opus_add_unit_test(test_chunked)           # OggOpusDecoder 64-byte chunked buffering
-micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence across buffer sizes
+micro_opus_add_unit_test(test_partial_output)    # Partial output equivalence, buffers of 20 ms up
 micro_opus_add_unit_test(test_reset)             # Decoder reuse across reset() (memory kept)
 micro_opus_add_unit_test(test_alloc_retry)       # Allocation failures are retryable
 micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudostack (see below)
 micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
 micro_opus_add_unit_test(test_decode_single_frame) # Patched opus_decode_single_frame()
+micro_opus_add_unit_test(test_min_output_buffer)   # 20 ms output buffers: the whole contract
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
 # streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
 set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -209,6 +210,14 @@ if(NOT OPUS_ALLOCATION_MODE STREQUAL "USE_ALLOCA")
 endif()
 add_test(NAME test_scratch_alloc_float COMMAND test_scratch_alloc_float)
 set_tests_properties(test_scratch_alloc_float PROPERTIES LABELS unit)
+
+# The 20 ms output buffer contract in floating point, whose fast path converts through a float
+# copy; the allocation hooks are compiled into this library too
+add_executable(test_min_output_buffer_float unit/test_min_output_buffer.cpp)
+target_link_libraries(test_min_output_buffer_float PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_min_output_buffer_float)
+add_test(NAME test_min_output_buffer_float COMMAND test_min_output_buffer_float)
+set_tests_properties(test_min_output_buffer_float PROPERTIES LABELS unit)
 
 add_executable(test_decode_single_frame_float unit/test_decode_single_frame.cpp)
 target_link_libraries(test_decode_single_frame_float PRIVATE micro_opus_float test_support)
@@ -362,11 +371,12 @@ if(NOT WIN32)
                 ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(conformance_vectors PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 
-    # The same vectors through a 100-byte output buffer, byte-compared with a whole-packet decode.
+    # The same vectors through exactly 20 ms of output (the smallest buffer decode() takes),
+    # byte-compared with a whole-packet decode.
     add_test(NAME conformance_vectors_partial
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/conformance/run_vectors.sh
                 $<TARGET_FILE:decode_vectors> $<TARGET_FILE:opus_compare>
-                ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR} 48000 100)
+                ${OPUS_VECTOR_DIR} ${CMAKE_CURRENT_BINARY_DIR} 48000 min)
     set_tests_properties(conformance_vectors_partial
         PROPERTIES SKIP_RETURN_CODE 77 LABELS conformance)
 

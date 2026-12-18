@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check opus_to_wav's small-output-buffer decodes against its whole-buffer decode.
+"""Check opus_to_wav's 20 ms-and-up output-buffer decodes against its whole-buffer decode.
 
 Decodes every .opus file (tests/data by default) with a buffer that holds any packet,
 then with each --output-frames and --chunk-size combination, and requires
@@ -9,7 +9,7 @@ nothing fail the run.
 
 Usage:
     test_partial_output.py --decoder build/opus_to_wav [--data-dir DIR ...]
-                           [--output-frames 1,7,960] [--chunk-sizes 4096,37]
+                           [--output-frames 960,1921] [--chunk-sizes 4096,37]
 """
 import argparse
 import filecmp
@@ -63,9 +63,9 @@ def main():
     parser.add_argument("--decoder", required=True, help="path to the opus_to_wav binary")
     parser.add_argument("--data-dir", action="append",
                         help="directory of .opus files (repeatable)")
-    # Sizes around 20, 60 and 120 ms packets at 48 kHz
+    # At least 20 ms (the decoder's minimum), around 20, 40, 60 and 120 ms packets at 48 kHz
     parser.add_argument("--output-frames", type=int_list,
-                        default=[1, 7, 100, 959, 960, 961, 2879, 2881, 5759])
+                        default=[960, 961, 1000, 1919, 1921, 2879, 2881, 5759])
     parser.add_argument("--chunk-sizes", type=int_list, default=[4096, 37])
     parser.add_argument("--timeout", type=int, default=600, help="seconds per decode")
     args = parser.parse_args()

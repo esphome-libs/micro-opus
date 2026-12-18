@@ -23,9 +23,12 @@ cmake --build .
 ./opus_to_wav <input.opus> <output.wav> [--output-frames <n>] [--chunk-size <bytes>]
 ```
 
-`--output-frames <n>` sets the output buffer to `n` frames instead of a whole packet;
-`--chunk-size <bytes>` sets how much input each round feeds. `test_partial_output.py` checks that
-the fixtures in `tests/data` decode byte-identically across a range of both:
+`--output-frames <n>` sets the output buffer to `n` frames instead of 120 ms; it must hold at least
+20 ms at the stream's rate (960 frames at 48 kHz), the decoder's minimum, and longer packets are
+then output across several calls. Multistream streams (channel mapping family 1) decode whole
+packets, so with them it must hold the longest packet. `--chunk-size <bytes>` sets how much input each round feeds.
+`test_partial_output.py` checks that the fixtures in `tests/data` decode byte-identically across a
+range of both:
 
 ```bash
 python3 test_partial_output.py --decoder build/opus_to_wav
@@ -52,6 +55,6 @@ Output file: music.wav
 ## Technical Details
 
 - Reads input in 4KB chunks
-- PCM buffer sized for maximum 60ms Opus frame (5760 samples stereo)
+- PCM buffer of 120 ms by default, which holds any packet, multistream included
 - Automatically handles pre-skip samples
 - WAV header updated with final size on completion

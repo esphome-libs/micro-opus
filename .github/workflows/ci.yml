@@ -245,10 +245,11 @@ jobs:
         include:
           - name: whole and 37-byte input
             chunk_sizes: '4096,37'
-            output_frames: '1,7,100,959,960,961,2879,2881,5759'
+            # At least 20 ms (the decoder's minimum), around 20, 40, 60 and 120 ms packets
+            output_frames: '960,961,1000,1919,1921,2879,2881,5759'
           - name: 1-byte input
             chunk_sizes: '1'
-            output_frames: '1,961'
+            output_frames: '960,1921'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,7 +293,7 @@ jobs:
           path: .ccache
           key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
-      - name: Compare small-buffer decodes with whole-buffer decodes
+      - name: Compare partial-output decodes with whole-buffer decodes
         env:
           CHUNK_SIZES: ${{ matrix.chunk_sizes }}
           OUTPUT_FRAMES: ${{ matrix.output_frames }}

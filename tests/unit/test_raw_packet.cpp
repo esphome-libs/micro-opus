@@ -114,48 +114,33 @@ int main() {
         check(bytes_consumed == packet.size(), "a packet that fits is consumed in one call");
     }
 
-    // --- Recoverable OUTPUT_BUFFER_TOO_SMALL: below one frame, then grow and retry ---
+    // --- Recoverable OUTPUT_BUFFER_TOO_SMALL: below 20 ms, then grow and retry ---
     {
-        const size_t one_frame = decoder.get_pcm_format().min_output_bytes();
-        check(one_frame == 2 * sizeof(int16_t), "min_output_bytes is one stereo frame");
+        const size_t twenty_ms = decoder.get_pcm_format().min_output_bytes();
+        check(twenty_ms == FRAME_BYTES, "min_output_bytes is 20 ms of stereo");
 
         size_t bytes_written = 12345;
         size_t bytes_consumed = 12345;
-        std::vector<uint8_t> sub_frame(one_frame - 1);  // 3 bytes: less than one stereo frame
-        auto result = decoder.decode(packets[0].data(), packets[0].size(), sub_frame.data(),
-                                     sub_frame.size(), bytes_written, bytes_consumed);
+        // One stereo frame short of 20 ms
+        std::vector<uint8_t> too_small(twenty_ms - 2 * sizeof(int16_t));
+        auto result = decoder.decode(packets[0].data(), packets[0].size(), too_small.data(),
+                                     too_small.size(), bytes_written, bytes_consumed);
         check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL,
-              "buffer below one frame => OUTPUT_BUFFER_TOO_SMALL");
+              "buffer below 20 ms => OUTPUT_BUFFER_TOO_SMALL");
         check(bytes_written == 0, "failed decode clears bytes_written");
         check(bytes_consumed == 0, "a retryable error consumes nothing");
         check(decoder.get_pending_bytes() == 0, "rejected call decodes nothing");
 
-        // Retry with one frame: the rest of the packet stays pending
-        std::vector<uint8_t> grown(one_frame);
+        // Retry with 20 ms: the whole packet in one call
+        std::vector<uint8_t> grown(twenty_ms);
         result = decoder.decode(packets[0].data(), packets[0].size(), grown.data(), grown.size(),
                                 bytes_written, bytes_consumed);
-        check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "retry with one frame succeeds");
-        check(bytes_written == one_frame, "retry fills exactly one frame");
+        check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "retry with 20 ms succeeds");
+        check(bytes_written == FRAME_BYTES, "retry writes the whole packet");
+        check(bytes_consumed == packets[0].size(), "and consumes it");
         check(decoder.get_required_output_bytes() == FRAME_BYTES,
               "get_required_output_bytes reports the whole packet");
-        check(decoder.get_pending_bytes() == FRAME_BYTES - one_frame,
-              "the rest of the packet is pending");
-
-        // A single-frame packet is decoded whole into the holding buffer, so it is consumed at
-        // once; what is left needs no input. Drain one frame per call.
-        check(bytes_consumed == packets[0].size(), "single-frame packet consumed at once");
-        size_t drained = bytes_written;
-        while (decoder.get_pending_bytes() > 0) {
-            result = decoder.decode(nullptr, 0, grown.data(), grown.size(), bytes_written,
-                                    bytes_consumed);
-            check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS, "pending call succeeds");
-            if (bytes_written == 0) {
-                check(false, "pending call makes progress");
-                break;
-            }
-            drained += bytes_written;
-        }
-        check(drained == FRAME_BYTES, "draining yields the whole packet");
+        check(decoder.get_pending_bytes() == 0, "nothing is pending");
     }
 
     // --- Packet-loss concealment ---

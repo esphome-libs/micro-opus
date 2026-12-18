@@ -84,7 +84,9 @@ enum OggOpusResult : int8_t {
 
     // Resource errors (memory and buffer issues)
     OGG_OPUS_ALLOCATION_FAILED = -4,        ///< Memory allocation failed
-    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer holds less than one frame
+    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer below 20 ms (mono/stereo, nothing
+                                            ///< consumed), or below the packet (multistream:
+                                            ///< the packet is dropped)
 
     // Opus decode errors (issues from the Opus decoder itself)
     OGG_OPUS_DECODE_ERROR = -6  ///< Opus decode failed (corrupted/invalid packet)
@@ -128,21 +130,16 @@ enum OggOpusResult : int8_t {
  *       returns OGG_OPUS_ALLOCATION_FAILED before it reads any input or resumes a
  *       packet in flight, consuming nothing, so the retry loses no audio. Any call
  *       after the headers can see this on a thread that has no pseudostack yet,
- *       including after reset() or when the decoder moves to a new thread.
- *       bytes_consumed doesn't tell this case apart from the holding-buffer one
- *       below, which consumes nothing either when the packet is in the demuxer's
- *       buffer. To rule this case out, call opus_ensure_pseudostack() (opus.h) on
- *       the decoding thread before decoding.
+ *       including after reset() or when the decoder moves to a new thread. To
+ *       rule it out, call opus_ensure_pseudostack() (opus.h) on the decoding
+ *       thread before decoding.
  *
- *       **Subsequent calls**: Once the decoder state is allocated, a multistream
- *       stream never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
- *       pseudostack on a thread that has none yet. A mono/stereo
- *       stream still can when a packet needs a buffer larger than any so far,
- *       with an output buffer smaller than the packet: a holding buffer for a
- *       unit (at most 20 ms) the space left can't take. That packet, or what is
- *       left of it, is discarded, and part of it may already have been decoded, so the
- *       decoder history no longer matches the stream: treat the stream as
- *       failed, and stop or reset() before decoding more.
+ *       **Subsequent calls**: Once the decoder state is allocated, decode()
+ *       never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
+ *       pseudostack on a thread that has none yet. Nothing is allocated for
+ *       output, whatever the output buffer size: it goes straight into your
+ *       buffer. The Ogg demuxer's buffer can still grow, for a packet split
+ *       across pages or input chunks.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -165,9 +162,26 @@ enum OggOpusResult : int8_t {
  *       consumes nothing until reset(). The alloca allocation mode has no
  *       pseudostack and is not checked.
  *
+ * @note Output buffer size: for mono and stereo streams (channel mapping
+ *       family 0), pass at least 20 ms of output at the output sample rate on
+ *       every call (sample_rate / 50 * get_channels() * 2 bytes) and advance the
+ *       input by bytes_consumed. That always works, with no allocation for
+ *       output (the decoder state is allocated once, and the demuxer's buffer
+ *       grows only for a packet split across pages or input chunks). Before
+ *       the OpusHead is parsed the channel count is
+ *       unknown; 20 ms of stereo at the output rate (3840 bytes at 48 kHz)
+ *       always works for these streams, and calls that only parse headers take
+ *       any buffer. Multistream streams (more than two channels, or a channel
+ *       mapping family other than 0) are the exception: they decode whole
+ *       packets, so the buffer must hold the whole packet: size it for 120 ms
+ *       of every channel (sample_rate * 3 / 25 * get_channels() * 2 bytes)
+ *       before the first audio. A packet that doesn't fit is consumed and
+ *       dropped with OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL, and
+ *       get_required_output_buffer_size() then gives the size it needed.
+ *
  * Usage:
  * 1. Create decoder instance (constructor always succeeds)
- * 2. Call decode() with chunks of Ogg Opus data
+ * 2. Call decode() with chunks of Ogg Opus data and an output buffer of at least 20 ms
  * 3. Check return value using standard C convention: result != 0 means error
  * 4. Check samples_decoded to see if you got audio samples
  * 5. Advance input pointer by bytes_consumed
@@ -176,7 +190,7 @@ enum OggOpusResult : int8_t {
  * Example:
  * @code
  * OggOpusDecoder decoder;  // Constructor always succeeds
- * int16_t pcm_buffer[960 * 2];  // 20ms stereo @ 48kHz
+ * int16_t pcm_buffer[960 * 2];  // 20 ms stereo @ 48 kHz: works for any mono/stereo stream
  *
  * while (have_data) {
  *     size_t consumed, samples;
@@ -204,7 +218,7 @@ enum OggOpusResult : int8_t {
  *     input_len -= consumed;
  * }
  *
- * // At the end of the input, write what is still pending
+ * // At the end of the input, write the rest of the packet in flight
  * while (decoder.get_pending_samples() > 0) {
  *     size_t consumed, samples;
  *     if (decoder.decode(input_len > 0 ? input_ptr : nullptr, input_len,
@@ -259,22 +273,32 @@ public:
      * This method processes input data, parsing Ogg pages and packets,
      * and decoding Opus frames to PCM output.
      *
-     * If a packet does not fit in the output buffer, the call writes as many whole frames as
-     * fit and the rest stays pending. While get_pending_samples() is nonzero, decode() outputs
-     * more of that packet and reads no new packet. Its bytes are not copied: when they are in
-     * your input, they stay unconsumed (bytes_consumed stops at the packet's start) until the
-     * packet is decoded, so keep passing all of your unconsumed input, as after any call, and it
-     * is read from there. Passing at least what you passed before, less bytes_consumed, always
-     * does; a prefix shorter than the packet doesn't. After the last input, keep calling, with what
-     * is left of the input (nullptr and input_len 0 once it is all consumed), until
-     * get_pending_samples() is 0, or the end of the stream is lost. A call that needs the packet's
-     * bytes and doesn't get them (too few bytes, or another TOC byte at the start) returns
-     * OGG_OPUS_INPUT_INVALID, consuming nothing, with the packet still in flight. Only the length
-     * and the TOC byte are checked: other input in the packet's place can't be detected and
-     * corrupts the audio.
+     * For mono and stereo streams the output buffer must hold at least 20 ms (see the
+     * class-level Output buffer size note). If a packet does not fit, the call decodes whole
+     * units of it (an Opus frame, or a 20 ms part of a 40 or 60 ms SILK frame) while the next
+     * one fits, and the rest stays pending. Pre-skip and end trimming apply to each call's
+     * output: a call whose decoded audio is all pre-skip keeps decoding the packet into the same
+     * buffer, so a call returns no samples only when nothing of the packet is left to show.
+     * While get_pending_samples() is nonzero, decode() outputs more of that packet and reads no
+     * new packet. Its bytes are not copied: when they are in your input, they stay unconsumed
+     * (bytes_consumed stops at the packet's start) until the packet is decoded, so keep passing
+     * all of your unconsumed input, as after any call, and it is read from there. Passing at
+     * least what you passed before, less bytes_consumed, always does; a prefix shorter than the
+     * packet doesn't. After the last input, keep calling, with what is left of the input
+     * (nullptr and input_len 0 once it is all consumed), until get_pending_samples() is 0, or
+     * the end of the stream is lost. A call that needs the packet's bytes and doesn't get them
+     * (too few bytes, or another TOC byte at the start) returns OGG_OPUS_INPUT_INVALID,
+     * consuming nothing, with the packet still in flight. Only the length and the TOC byte are
+     * checked: other input in the packet's place can't be detected and corrupts the audio.
      *
-     * @note Multistream streams (more than two channels) still need an output buffer of
-     *       get_required_output_buffer_size() bytes.
+     * A packet the stream rejects (an invalid granule position, say) is still decoded to its
+     * end, into the output buffer, so the decoder history stays the stream's; then the call
+     * returns the rejection. The output buffer's contents are unspecified after any error.
+     *
+     * @note Multistream streams (more than two channels, or a channel mapping family other than
+     *       0) are the exception: they decode whole packets, so the buffer must hold the whole
+     *       packet (120 ms of every channel holds any). A packet that doesn't fit is consumed and
+     *       dropped with OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL; retrying doesn't bring it back.
      *
      * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0).
      *              Must not overlap output: most packets are decoded straight from it.
@@ -282,8 +306,10 @@ public:
      * @param output Pointer to output buffer for PCM samples (must not be nullptr).
      *               The buffer should be aligned for int16_t access. Currently outputs
      *               16-bit signed PCM samples (int16_t).
-     * @param output_size Number of bytes available in output buffer (at least
-     *                    get_channels() * 2 once decoding begins)
+     * @param output_size Number of bytes available in output buffer: once decoding begins, at
+     *                    least 20 ms (sample rate / 50 * get_channels() * 2 bytes) for mono and
+     *                    stereo streams, and the whole packet (up to 120 ms of every channel)
+     *                    for multistream ones. Calls that only parse headers take any size.
      * @param bytes_consumed [OUT] Number of input bytes consumed (may be buffered internally).
      *                       A packet still being decoded from the input is left unconsumed.
      * @param samples_decoded [OUT] Number of PCM samples decoded (per channel)
@@ -293,11 +319,12 @@ public:
      *         - Negative values: Error occurred
      *           - OGG_OPUS_ALLOCATION_FAILED: Memory allocation failed: while setting
      *             up the stream (multistream on the first call after the headers,
-     *             mono/stereo on the first audio packet), or for mono/stereo on a later
-     *             packet that needs a larger buffer; or for libopus' pseudostack on a
-     *             thread that has none yet, consuming nothing. See the class-level Lazy
+     *             mono/stereo on the first audio packet), or for libopus' pseudostack on
+     *             a thread that has none yet, consuming nothing. See the class-level Lazy
      *             Allocation note.
-     *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer too small
+     *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer below 20 ms (mono and
+     *             stereo; consumes nothing) or below the packet (multistream; the packet
+     *             is consumed and dropped)
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream, or one this build can't
      *             decode: an unsupported multistream layout, or a stream that needs the
      *             multistream decoder (channel mapping family other than 0) when the
@@ -311,8 +338,7 @@ public:
      * @note **Lazy Allocation**: decode() allocates internal resources (~128KB
      *       total, preferring PSRAM on ESP32) as the stream is parsed: the demuxer
      *       first, then the Opus decoder state once audio decoding begins
-     *       (deferred to the first audio packet for mono/stereo). For mono/stereo, a
-     *       later packet that needs a larger buffer allocates too. If an allocation
+     *       (deferred to the first audio packet for mono/stereo). If an allocation
      *       fails, returns OGG_OPUS_ALLOCATION_FAILED and leaves that resource
      *       uninitialized; subsequent calls retry until it succeeds (for
      *       mono/stereo, the packet that call read is discarded; see the
@@ -388,8 +414,9 @@ public:
     /**
      * @brief Get the samples (per channel) of the current packet not yet output
      *
-     * Nonzero only when the output buffer was smaller than the packet; see decode(). Excludes
-     * samples that gapless trimming will drop.
+     * Nonzero only when the output buffer was smaller than the packet; see decode(). These are
+     * units of the packet not yet decoded, never decoded audio held back. Excludes samples that
+     * gapless trimming will drop.
      *
      * @return Pending samples per channel, or 0 when nothing is pending
      */
@@ -399,7 +426,8 @@ public:
      * @brief Get the output buffer size that holds the last packet in one call
      *
      * This method returns the buffer size (in bytes) for the most recently processed audio
-     * packet. Smaller buffers also work (see decode()), except for multistream streams.
+     * packet. After a multistream OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL it is the size the dropped
+     * packet needed; mono and stereo streams take any buffer of at least 20 ms (see decode()).
      *
      * The returned value accounts for:
      * - Number of samples in the packet (based on frame size and frame count)
@@ -487,9 +515,13 @@ private:
 
     // Write the packet in flight within its visible range. first_piece_bytes is what the packet's
     // first decode already wrote to the start of output (0 when resuming). packet is the packet's
-    // bytes while units of it are left to decode (flight_needs_packet_), else nullptr.
+    // bytes, which the packet decoder reads while units of it are left to decode.
     OggOpusResult emit_audio(size_t first_piece_bytes, const uint8_t* packet, size_t packet_len,
                              uint8_t* output, size_t output_size, size_t& samples_decoded);
+
+    // Smallest output buffer an audio call takes: 20 ms for mono/stereo, one frame for multistream
+    // (which checks each packet against get_required_output_buffer_size())
+    size_t min_output_bytes() const;
 
     // Set up the decoder backend for the parsed OpusHead. decode() calls it once the headers are
     // done and before it reads any audio, so a failure consumes no input and is retried.
@@ -537,7 +569,7 @@ private:
     OpusMSDecoder* opus_ms_decoder_{nullptr};  // Points into ms_state_ once initialized
 
     // Bytes of the packet in flight when they are in the demuxer's buffer (see
-    // flight_needs_packet_)
+    // packet_in_flight_)
     const uint8_t* flight_packet_{nullptr};
 
     // Multistream decoder memory (OPUS_STATE heap preference), kept across reset() and grown only
@@ -568,7 +600,7 @@ private:
     size_t ms_state_capacity_{0};
 
     // Length of the packet in flight, which the packet decoder needs passed again while units of
-    // it are left (flight_needs_packet_): checked against the input here, and exactly what is
+    // it are left (packet_in_flight_): checked against the input here, and exactly what is
     // consumed once the packet no longer needs its bytes
     size_t flight_packet_len_{0};
 
@@ -605,13 +637,11 @@ private:
     // Pre-skip tracking
     bool pre_skip_applied_{false};
 
-    // A packet has output left to write; no new packet is read until it clears
+    // Units of a packet are left to decode, from its bytes: at flight_packet_ (the demuxer's
+    // buffer, untouched until the next packet is read) or, with flight_in_input_, at the start of
+    // the caller's input, left unconsumed until the packet is decoded. No new packet is read until
+    // it clears.
     bool packet_in_flight_{false};
-
-    // Units of the packet in flight are left to decode, from its bytes: at flight_packet_ (the
-    // demuxer's buffer, untouched until the next packet is read) or, with flight_in_input_, at
-    // the start of the caller's input, left unconsumed until the packet no longer needs them
-    bool flight_needs_packet_{false};
     bool flight_in_input_{false};  // The packet's bytes are at the start of the caller's input
 
     // TOC byte of the packet in flight, checked against the input that should start with it.

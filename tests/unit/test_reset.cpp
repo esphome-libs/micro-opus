@@ -22,6 +22,7 @@
 #include "micro_opus/ogg_opus_decoder.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "ogg_mux.h"
+#include "opus.h"
 #include "opus_multistream.h"
 
 #include <cmath>
@@ -44,8 +45,14 @@ constexpr int NUM_PACKETS = 12;
 constexpr size_t MAX_PACKET_BYTES = 4000;
 constexpr uint32_t SERIAL = 4242;
 constexpr size_t MAX_CHANNELS = 6;
-// Holds any packet of these streams in one call (20 ms frames, at most 6 channels)
-constexpr size_t WHOLE_BUFFER_SAMPLES = static_cast<size_t>(FRAME_SAMPLES) * MAX_CHANNELS;
+// Holds any packet of these streams in one call (40 ms packets of 20 ms frames, at most 6
+// channels)
+constexpr size_t WHOLE_BUFFER_SAMPLES = static_cast<size_t>(FRAME_SAMPLES) * 2 * MAX_CHANNELS;
+// 20 ms of stereo, the smallest buffer that always works for stereo: a 40 ms packet takes two
+// calls. Mono takes FRAME_SAMPLES; OUTPUT_TWENTY_MS asks decode_ogg() for 20 ms of the stream's
+// own channels.
+constexpr size_t TWENTY_MS_SAMPLES = static_cast<size_t>(FRAME_SAMPLES) * 2;
+constexpr size_t OUTPUT_TWENTY_MS = 0;
 
 int g_failures = 0;
 
@@ -98,6 +105,32 @@ Packets encode(int channels, int streams, int coupled, const std::vector<uint8_t
     return packets;
 }
 
+// Join consecutive pairs of 20 ms packets into 40 ms packets, so a 20 ms buffer leaves a packet in
+// flight. Returns no packets on failure.
+Packets pair_up(const Packets& packets) {
+    Packets pairs;
+    OpusRepacketizer* rp = opus_repacketizer_create();
+    for (size_t i = 0; rp != nullptr && i + 1 < packets.size(); i += 2) {
+        opus_repacketizer_init(rp);
+        std::vector<uint8_t> joined(2 * MAX_PACKET_BYTES);
+        opus_int32 len = -1;
+        if (opus_repacketizer_cat(rp, packets[i].data(),
+                                  static_cast<opus_int32>(packets[i].size())) == OPUS_OK &&
+            opus_repacketizer_cat(rp, packets[i + 1].data(),
+                                  static_cast<opus_int32>(packets[i + 1].size())) == OPUS_OK) {
+            len = opus_repacketizer_out(rp, joined.data(), static_cast<opus_int32>(joined.size()));
+        }
+        if (len <= 0) {
+            pairs.clear();
+            break;
+        }
+        joined.resize(static_cast<size_t>(len));
+        pairs.push_back(std::move(joined));
+    }
+    opus_repacketizer_destroy(rp);
+    return pairs;
+}
+
 // ============================================================================
 // OpusPacketDecoder
 // ============================================================================
@@ -107,7 +140,7 @@ bool decode_packets(OpusPacketDecoder& dec, const Packets& packets, size_t outpu
     out.clear();
     Pcm buffer(output_bytes / sizeof(int16_t));
     for (const auto& packet : packets) {
-        // The same packet each call until its output is done (ignored once only output is left)
+        // The same packet each call until it is consumed
         do {
             size_t written = 0;
             size_t consumed = 0;
@@ -133,11 +166,15 @@ Pcm fresh_packet_decode(uint32_t rate, uint8_t channels, int16_t gain, const Pac
     return out;
 }
 
-void test_packet_decoder(const Packets& stereo, const Packets& mono) {
+// stereo40 and mono40 are stereo and mono joined into 40 ms packets: the same audio, but a 20 ms
+// buffer leaves each packet in flight after its first call
+void test_packet_decoder(const Packets& stereo, const Packets& mono, const Packets& stereo40,
+                         const Packets& mono40) {
     std::printf("OpusPacketDecoder reuse across reset()\n");
     constexpr size_t WHOLE = WHOLE_BUFFER_SAMPLES * sizeof(int16_t);
-    constexpr size_t SMALL = 100;      // Under one 20 ms frame at any rate: forces the hold buffer
-    constexpr int16_t GAIN = 3 * 256;  // +3 dB in Q7.8
+    constexpr size_t SMALL = TWENTY_MS_SAMPLES * sizeof(int16_t);  // 20 ms of stereo
+    constexpr size_t SMALL_MONO = SMALL / 2;                       // 20 ms of mono
+    constexpr int16_t GAIN = 3 * 256;                              // +3 dB in Q7.8
 
     const Pcm ref_stereo = fresh_packet_decode(RATE, 2, 0, stereo);
     const Pcm ref_mono = fresh_packet_decode(RATE, 1, 0, mono);
@@ -153,8 +190,8 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono) {
     check(decode_packets(dec, stereo, WHOLE, out) && out == ref_stereo, "first stereo stream");
 
     dec.reset();
-    check(decode_packets(dec, stereo, SMALL, out) && out == ref_stereo,
-          "stereo after reset(), small buffer");
+    check(decode_packets(dec, stereo40, SMALL, out) && out == ref_stereo,
+          "stereo after reset(), 20 ms buffer");
 
     dec.reset(RATE, 1);
     check(dec.get_pcm_format().num_channels() == 1, "reset(rate, 1) reports mono at once");
@@ -165,25 +202,32 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono) {
     check(decode_packets(dec, stereo, WHOLE, out) && out == ref_stereo_16k,
           "stereo at 16 kHz after reset(16000, 2)");
 
-    // Mid-packet reset: leave output pending, then switch format; nothing stale may come out
+    // Mid-packet reset: leave a packet in flight, then switch format; nothing stale may come out
     dec.reset(RATE, 2);
     Pcm small(SMALL / sizeof(int16_t));
     size_t written = 0;
     size_t consumed = 0;
-    check(dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
-                     SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
-              dec.get_pending_bytes() > 0,
-          "output left pending before a mid-packet reset");
+    check(
+        dec.decode(stereo40[0].data(), stereo40[0].size(), reinterpret_cast<uint8_t*>(small.data()),
+                   SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+            dec.get_pending_bytes() > 0,
+        "a packet left in flight before a mid-packet reset");
     dec.reset(RATE, 1);
-    check(dec.get_pending_bytes() == 0, "reset(rate, channels) drops pending output");
-    check(decode_packets(dec, mono, SMALL, out) && out == ref_mono,
-          "mono after a mid-packet reset, small buffer");
+    check(dec.get_pending_bytes() == 0, "reset(rate, channels) drops the packet in flight");
+    check(dec.decode(mono40[0].data(), mono40[0].size(), reinterpret_cast<uint8_t*>(small.data()),
+                     SMALL_MONO, written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0 && dec.get_pending_bytes() > 0,
+          "a 40 ms mono packet through 20 ms of mono is left in flight");
+    dec.reset(RATE, 1);
+    check(decode_packets(dec, mono40, SMALL_MONO, out) && out == ref_mono,
+          "mono after a mid-packet reset, 20 ms buffer");
 
     // Formats libopus refuses fail on decode, and a later valid format still works
+    Pcm whole(WHOLE_BUFFER_SAMPLES);
     dec.reset(RATE, 3);
     check(
-        dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(small.data()),
-                   SMALL, written, consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
+        dec.decode(stereo[0].data(), stereo[0].size(), reinterpret_cast<uint8_t*>(whole.data()),
+                   WHOLE, written, consumed) == micro_opus::OPUS_PACKET_DECODER_ERROR_INPUT_INVALID,
         "3 channels refused after reset(rate, 3)");
     dec.reset(44100, 2);
     check(
@@ -198,8 +242,8 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono) {
     OpusPacketDecoder grows(RATE, 1);
     check(decode_packets(grows, mono, WHOLE, out) && out == ref_mono, "mono on a new decoder");
     grows.reset(RATE, 2);
-    check(decode_packets(grows, stereo, SMALL, out) && out == ref_stereo,
-          "stereo after growing from mono, small buffer");
+    check(decode_packets(grows, stereo40, SMALL, out) && out == ref_stereo,
+          "stereo after growing from mono, 20 ms buffer");
 
     // The output gain survives both overloads
     dec.set_output_gain(GAIN);
@@ -224,6 +268,8 @@ struct OggStream {
 struct OggStreams {
     OggStream stereo;
     OggStream mono;
+    OggStream stereo40;  // stereo in 40 ms packets
+    OggStream mono40;    // mono in 40 ms packets
     OggStream surround3;
     OggStream surround6;
     OggStream stereo_gain;     // stereo with a nonzero OpusHead output gain
@@ -240,7 +286,8 @@ std::vector<uint8_t> with_gain(std::vector<uint8_t> head, int16_t gain) {
     return head;
 }
 
-std::vector<uint8_t> mux(const std::vector<uint8_t>& head, const Packets& packets) {
+std::vector<uint8_t> mux(const std::vector<uint8_t>& head, const Packets& packets,
+                         int packet_samples = FRAME_SAMPLES) {
     using micro_opus_test::make_ogg_page;
     std::vector<uint8_t> stream;
     auto append = [&stream](const std::vector<uint8_t>& page) {
@@ -250,19 +297,25 @@ std::vector<uint8_t> mux(const std::vector<uint8_t>& head, const Packets& packet
     append(make_ogg_page(0x00, 0, SERIAL, 1, micro_opus_test::make_opus_tags()));
     for (size_t i = 0; i < packets.size(); ++i) {
         const uint8_t flags = (i + 1 == packets.size()) ? micro_opus_test::OGG_FLAG_EOS : 0x00;
-        append(make_ogg_page(flags, (i + 1) * static_cast<uint64_t>(FRAME_SAMPLES), SERIAL,
+        append(make_ogg_page(flags, (i + 1) * static_cast<uint64_t>(packet_samples), SERIAL,
                              static_cast<uint32_t>(i + 2), packets[i]));
     }
     return stream;
 }
 
 // Decode a whole stream, draining pending output; false on any error or stall
+// output_samples is the buffer size in int16 values, or OUTPUT_TWENTY_MS for exactly 20 ms of the
+// stream's output channels (20 ms of stereo until the OpusHead gives the channel count)
 bool decode_ogg(OggOpusDecoder& dec, const std::vector<uint8_t>& stream, size_t output_samples,
                 Pcm& out) {
     out.clear();
-    Pcm buffer(output_samples);
+    const bool twenty_ms = output_samples == OUTPUT_TWENTY_MS;
+    Pcm buffer(twenty_ms ? TWENTY_MS_SAMPLES : output_samples);
     size_t pos = 0;
     while (pos < stream.size() || dec.get_pending_samples() > 0) {
+        if (twenty_ms && dec.is_initialized()) {
+            buffer.resize(static_cast<size_t>(dec.get_sample_rate() / 50) * dec.get_channels());
+        }
         size_t consumed = 0;
         size_t samples = 0;
         const uint8_t* input = (pos < stream.size()) ? stream.data() + pos : nullptr;
@@ -322,25 +375,27 @@ void test_ogg_decoder(const OggStreams& st) {
                      {st.stereo_gain, st.stereo, st.surround6_gain, st.surround6, st.stereo_gain},
                      WHOLE_BUFFER_SAMPLES);
 
-    // Partial output (family 0 only; multistream needs a whole-packet buffer)
-    run_ogg_sequence("small output buffer", 0, {st.stereo, st.mono, st.stereo, st.mono}, 150);
+    // 20 ms of each stream's output, so each 40 ms packet takes two calls (family 0 only;
+    // multistream needs a whole-packet buffer)
+    run_ogg_sequence("20 ms output buffer", 0, {st.stereo40, st.mono40, st.stereo40, st.mono40},
+                     OUTPUT_TWENTY_MS);
 
-    // A reset with a packet's output still pending, then a stream of another layout
+    // A reset with a packet still in flight, then a stream of another layout
     std::printf("OggOpusDecoder mid-packet reset\n");
     OggOpusDecoder dec;
-    Pcm buffer(150);
+    Pcm buffer(TWENTY_MS_SAMPLES);
     size_t pos = 0;
-    while (dec.get_pending_samples() == 0 && pos < st.stereo.bytes.size()) {
+    while (dec.get_pending_samples() == 0 && pos < st.stereo40.bytes.size()) {
         size_t consumed = 0;
         size_t samples = 0;
-        if (dec.decode(st.stereo.bytes.data() + pos, st.stereo.bytes.size() - pos,
+        if (dec.decode(st.stereo40.bytes.data() + pos, st.stereo40.bytes.size() - pos,
                        reinterpret_cast<uint8_t*>(buffer.data()), buffer.size() * sizeof(int16_t),
                        consumed, samples) != micro_opus::OGG_OPUS_OK) {
             break;
         }
         pos += consumed;
     }
-    check(dec.get_pending_samples() > 0, "output left pending before a mid-packet reset");
+    check(dec.get_pending_samples() > 0, "a packet left in flight before a mid-packet reset");
     dec.reset();
     check(dec.get_pending_samples() == 0 && dec.get_channels() == 0 && dec.get_sample_rate() == 0,
           "reset() clears pending output and the stream format");
@@ -385,12 +440,15 @@ int main() {
     // 5.1 in Vorbis order (L, C, R, Ls, Rs, LFE): two coupled streams, two mono streams
     const std::vector<uint8_t> map6 = {0, 4, 1, 2, 3, 5};
     const Packets six = encode(6, 4, 2, map6);
-    if (stereo.empty() || mono.empty() || three.empty() || six.empty()) {
+    const Packets stereo40 = pair_up(stereo);
+    const Packets mono40 = pair_up(mono);
+    if (stereo.empty() || mono.empty() || three.empty() || six.empty() || stereo40.empty() ||
+        mono40.empty()) {
         std::printf("  FAIL: could not encode the test streams\n");
         return 1;
     }
 
-    test_packet_decoder(stereo, mono);
+    test_packet_decoder(stereo, mono, stereo40, mono40);
 
     using micro_opus_test::make_opus_head_family0;
     using micro_opus_test::make_opus_head_family1;
@@ -398,6 +456,8 @@ int main() {
     test_ogg_decoder({
         {"stereo", mux(make_opus_head_family0(2), stereo)},
         {"mono", mux(make_opus_head_family0(1), mono)},
+        {"stereo, 40 ms packets", mux(make_opus_head_family0(2), stereo40, 2 * FRAME_SAMPLES)},
+        {"mono, 40 ms packets", mux(make_opus_head_family0(1), mono40, 2 * FRAME_SAMPLES)},
         {"3-channel", mux(make_opus_head_family1(3, 2, 1, map3), three)},
         {"5.1", mux(make_opus_head_family1(6, 4, 2, map6), six)},
         {"stereo with gain", mux(with_gain(make_opus_head_family0(2), GAIN), stereo)},

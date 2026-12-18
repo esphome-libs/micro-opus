@@ -800,103 +800,58 @@ bool test_raw_libopus(const Packets& packets) {
     return ok;
 }
 
-// Output already decoded into the holding buffer is only copied out, so it drains with every
-// pseudostack allocation failing, in both decoders. And concealment whose holding buffer fails
-// conceals nothing: the retry matches a decoder that never failed.
-bool test_held_output(const Packets& packets) {
-    std::printf("Held output and concealment's holding buffer\n");
+// Concealment longer than the output buffer: 40 ms through 20 ms writes 20 ms, and the rest is
+// drained by decode(nullptr, 0, ...). Where no pseudostack exists, that drain fails with
+// ALLOCATION_FAILED, writing nothing and leaving the 20 ms pending; the retry matches a decoder
+// that never failed.
+bool test_concealment_drain(const Packets& packets) {
+    std::printf("Concealment drained across calls\n");
     const Bytes& packet = packets.stereo[0];
-    constexpr size_t HALF_FRAME = STEREO_FRAME_BYTES / 2;
+    constexpr size_t PLC_SAMPLES = static_cast<size_t>(FRAME_SIZE) * 2;
     size_t written = 0;
     size_t consumed = 0;
 
-    // OpusPacketDecoder: a 20 ms packet through half a frame, the rest held
     micro_opus::OpusPacketDecoder reference(SAMPLE_RATE, 2);
-    Bytes ref_first(STEREO_FRAME_BYTES);
-    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, 2);
-    Bytes got(STEREO_FRAME_BYTES);
-    if (reference.decode(packet.data(), packet.size(), ref_first.data(), ref_first.size(), written,
-                         consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
-        decoder.decode(packet.data(), packet.size(), got.data(), HALF_FRAME, written, consumed) !=
-            micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
-        written != HALF_FRAME || consumed != packet.size() ||
-        decoder.get_pending_bytes() != HALF_FRAME) {
-        std::printf("  ERROR: could not leave half a frame held\n");
-        return false;
-    }
-    const bool drained = with_fresh_pseudostack([&] {
-        micro_opus_fail_scratch_allocations = ALWAYS_FAIL;
-        const micro_opus::OpusPacketResult result =
-            decoder.decode(nullptr, 0, got.data() + HALF_FRAME, HALF_FRAME, written, consumed);
-        if (!check_attempts("OpusPacketDecoder held output", ALWAYS_FAIL, 0)) {
-            return false;
-        }
-        if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written != HALF_FRAME) {
-            std::printf("  ERROR: draining held output returned %d, wrote %zu\n", result, written);
-            return false;
-        }
-        return true;
-    });
-    if (!drained || got != ref_first) {
-        std::printf("  ERROR: OpusPacketDecoder held output failed or differs\n");
-        return false;
-    }
-
-    // OggOpusDecoder: the same, from the first audio packet of a stream
-    OggFeed feed(packets.ogg_stereo, 2, FRAME_SIZE / 2);
-    if (!feed.run([&feed] { return !feed.pcm().empty(); }) ||
-        feed.decoder().get_pending_samples() == 0) {
-        std::printf("  ERROR: could not leave Ogg output held\n");
-        return false;
-    }
-    const size_t before = feed.pcm().size();
-    const bool ogg_drained = with_fresh_pseudostack([&] {
-        micro_opus_fail_scratch_allocations = ALWAYS_FAIL;
-        const bool stepped = feed.step();
-        return check_attempts("OggOpusDecoder held output", ALWAYS_FAIL, 0) && stepped &&
-               feed.failures() == 0 && feed.pcm().size() > before &&
-               feed.decoder().get_pending_samples() == 0;
-    });
-    if (!ogg_drained) {
-        std::printf("  ERROR: OggOpusDecoder held output did not drain\n");
-        return false;
-    }
-
-    // Concealment of 40 ms into 30 ms: the first 20 ms fits, the second needs the holding buffer
-    constexpr size_t PLC_SAMPLES = static_cast<size_t>(FRAME_SIZE) * 2;
     Bytes ref_plc(STEREO_FRAME_BYTES * 2);
-    if (reference.conceal_loss(ref_plc.data(), ref_plc.size(), PLC_SAMPLES, written) !=
+    if (reference.decode(packet.data(), packet.size(), ref_plc.data(), ref_plc.size(), written,
+                         consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        reference.conceal_loss(ref_plc.data(), ref_plc.size(), PLC_SAMPLES, written) !=
             micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
         written != ref_plc.size()) {
         std::printf("  ERROR: reference concealment failed\n");
         return false;
     }
-    micro_opus::OpusPacketDecoder plc_decoder(SAMPLE_RATE, 2);
-    Bytes plc(ref_plc.size());
-    const size_t first_call = STEREO_FRAME_BYTES + HALF_FRAME;
-    if (plc_decoder.decode(packet.data(), packet.size(), got.data(), got.size(), written,
-                           consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
-        std::printf("  ERROR: could not decode the packet before the loss\n");
+
+    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, 2);
+    Bytes plc(STEREO_FRAME_BYTES * 2);
+    if (decoder.decode(packet.data(), packet.size(), plc.data(), STEREO_FRAME_BYTES, written,
+                       consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        decoder.conceal_loss(plc.data(), STEREO_FRAME_BYTES, PLC_SAMPLES, written) !=
+            micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
+        written != STEREO_FRAME_BYTES || decoder.get_pending_bytes() != STEREO_FRAME_BYTES) {
+        std::printf("  ERROR: could not leave 20 ms of concealment pending\n");
         return false;
     }
-    micro_opus::test_hooks::fail_decoder_allocations = 1;
-    micro_opus::OpusPacketResult result =
-        plc_decoder.conceal_loss(plc.data(), first_call, PLC_SAMPLES, written);
-    const int hold_attempts = 1 - micro_opus::test_hooks::fail_decoder_allocations;
-    micro_opus::test_hooks::fail_decoder_allocations = 0;
-    if (result != micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED || written != 0 ||
-        hold_attempts != 1 || plc_decoder.get_pending_bytes() != 0) {
-        std::printf("  ERROR: failed concealment returned %d, wrote %zu, pending %zu\n", result,
-                    written, plc_decoder.get_pending_bytes());
-        return false;
-    }
-    result = plc_decoder.conceal_loss(plc.data(), first_call, PLC_SAMPLES, written);
-    size_t drained_bytes = 0;
-    if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS || written != first_call ||
-        plc_decoder.decode(nullptr, 0, plc.data() + first_call, plc.size() - first_call,
-                           drained_bytes, consumed) != micro_opus::OPUS_PACKET_DECODER_SUCCESS ||
-        first_call + drained_bytes != plc.size() || plc != ref_plc) {
-        std::printf("  ERROR: retried concealment failed or differs from the reference\n");
+    const bool drained = with_fresh_pseudostack([&] {
+        micro_opus_fail_scratch_allocations = 1;
+        micro_opus::OpusPacketResult result = decoder.decode(
+            nullptr, 0, plc.data() + STEREO_FRAME_BYTES, STEREO_FRAME_BYTES, written, consumed);
+        if (HAS_PSEUDOSTACK) {
+            if (result != micro_opus::OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED || written != 0 ||
+                decoder.get_pending_bytes() != STEREO_FRAME_BYTES) {
+                std::printf("  ERROR: the failed drain returned %d, wrote %zu, pending %zu\n",
+                            result, written, decoder.get_pending_bytes());
+                return false;
+            }
+            result = decoder.decode(nullptr, 0, plc.data() + STEREO_FRAME_BYTES, STEREO_FRAME_BYTES,
+                                    written, consumed);
+        }
+        return check_attempts("concealment drain", 1, 1) &&
+               result == micro_opus::OPUS_PACKET_DECODER_SUCCESS && written == STEREO_FRAME_BYTES &&
+               decoder.get_pending_bytes() == 0;
+    });
+    if (!drained || plc != ref_plc) {
+        std::printf("  ERROR: the retried drain failed or differs from the reference\n");
         return false;
     }
     std::printf("  ok\n");
@@ -993,7 +948,7 @@ int main() {
          ok;
     ok = test_raw_libopus(packets) && ok;
     ok = test_split_silk_frame(packets) && ok;
-    ok = test_held_output(packets) && ok;
+    ok = test_concealment_drain(packets) && ok;
     std::printf(ok ? "PASSED\n" : "FAILED\n");
     return ok ? 0 : 1;
 }

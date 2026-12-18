@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <climits>
-#include <cstring>
 
 namespace micro_opus {
 
@@ -54,8 +53,6 @@ OpusPacketDecoder::~OpusPacketDecoder() {
     this->opus_decoder_ = nullptr;
     decoder_buffer_free(this->decoder_state_);
     this->decoder_state_ = nullptr;
-    decoder_buffer_free(this->hold_);
-    this->hold_ = nullptr;
 }
 
 void OpusPacketDecoder::reset() {
@@ -78,8 +75,6 @@ void OpusPacketDecoder::reset(uint32_t sample_rate, uint8_t channels) {
 
 void OpusPacketDecoder::reset_unit() {
     this->packet_len_ = 0;
-    this->hold_pos_ = 0;
-    this->hold_end_ = 0;
     this->unit_out_bytes_ = 0;
     this->plc_frame_samples_ = 0;
     this->plc_last_samples_ = 0;
@@ -90,24 +85,16 @@ void OpusPacketDecoder::reset_unit() {
     this->is_plc_ = false;
 }
 
-bool OpusPacketDecoder::ensure_hold(size_t needed) {
-    // Contents are not kept: hold_ only grows when empty
-    void* raw = this->hold_;
-    const bool ok = decoder_buffer_ensure(raw, this->hold_capacity_, needed);
-    this->hold_ = static_cast<uint8_t*>(raw);
-    return ok;
-}
-
 size_t OpusPacketDecoder::get_pending_bytes() const {
-    size_t pending = this->hold_end_ - this->hold_pos_;
-    if (this->next_unit_ < this->unit_count_) {
-        pending +=
-            static_cast<size_t>(this->unit_count_ - this->next_unit_) * this->unit_out_bytes_;
-        if (this->is_plc_) {
-            // The last concealment unit may be shorter than the others
-            pending -=
-                (this->plc_frame_samples_ - this->plc_last_samples_) * this->output_frame_bytes();
-        }
+    if (this->next_unit_ >= this->unit_count_) {
+        return 0;
+    }
+    size_t pending =
+        static_cast<size_t>(this->unit_count_ - this->next_unit_) * this->unit_out_bytes_;
+    if (this->is_plc_) {
+        // The last concealment unit may be shorter than the others
+        pending -=
+            (this->plc_frame_samples_ - this->plc_last_samples_) * this->output_frame_bytes();
     }
     return pending;
 }
@@ -148,7 +135,8 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         // Zero channels; let ensure_decoder() report it
         return this->ensure_decoder();
     }
-    if (output_size_bytes < bytes_per_frame) {
+    // At least 20 ms, the longest unit, so every call has room for the next one
+    if (output_size_bytes < this->pcm_format_.min_output_bytes()) {
         return OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL;
     }
     const size_t usable = (output_size_bytes / bytes_per_frame) * bytes_per_frame;
@@ -158,21 +146,18 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return init_result;
     }
     // libopus allocates its pseudostack on the first call on a thread that needs it; a failure
-    // here leaves the input and any packet in flight as they were, for the next call to retry.
-    // Output already in hold_, with no units left to decode, is only copied, so it needs none.
-    const bool hold_only = this->get_pending_bytes() > 0 && this->next_unit_ >= this->unit_count_;
-    if (!hold_only && opus_ensure_pseudostack() != OPUS_OK) {
+    // here leaves the input and any packet in flight as they were, for the next call to retry
+    if (opus_ensure_pseudostack() != OPUS_OK) {
         return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
     }
 
-    // Pending output goes out first. Units of the packet in flight are decoded from the caller's
-    // packet, passed again; the holding buffer and concealment need no input, so it is ignored.
-    if (this->get_pending_bytes() > 0) {
-        const bool units_left = !this->is_plc_ && this->next_unit_ < this->unit_count_;
-        if (!units_left) {
+    if (this->next_unit_ < this->unit_count_) {
+        if (this->is_plc_) {
+            // Concealment needs no input: it is ignored (and not consumed) until the span is out
             return this->emit(nullptr, 0, output, usable, bytes_written);
         }
-        // The same packet as before (it may have moved): its length and TOC must match
+        // Units of the packet in flight are decoded from the caller's packet, passed again (it
+        // may have moved): its length and TOC must match
         if (input == nullptr || input_len != this->packet_len_ || input[0] != this->packet_toc_) {
             return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
         }
@@ -182,9 +167,6 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     if (input == nullptr || input_len == 0) {
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
-    this->is_plc_ = false;
-    this->plc_frame_samples_ = 0;
-    this->plc_last_samples_ = 0;
 
     int nb_samples =
         opus_packet_get_nb_samples(input, static_cast<opus_int32>(input_len),
@@ -195,8 +177,7 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
 
     // Fast path: the whole packet fits, so decode it in one call with no split. Taken only
     // when the pseudostack has room for a whole-packet decode (pseudostack_limits.h); otherwise the
-    // partial path below decodes each unit straight from the input into the caller's buffer, with
-    // no hold_.
+    // unit loop below decodes the packet one unit at a time, all in this call.
     if (WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK && nb_samples > 0 &&
         usable >= this->required_output_bytes_) {
         int max_frame_size =
@@ -213,10 +194,10 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         return OPUS_PACKET_DECODER_SUCCESS;
     }
 
-    // Partial path: decode the packet one unit at a time: an Opus frame, or a 20 ms part of a 40 or
-    // 60 ms SILK frame (opus_decode_single_frame_part.patch). Each unit that fits goes straight
-    // into output; only a unit larger than the space left is decoded into hold_. Units left for
-    // later calls are decoded from the packet the caller passes again, so it is never copied.
+    // Unit loop: decode the packet one unit at a time, straight into the caller's buffer: an Opus
+    // frame, or a 20 ms part of a 40 or 60 ms SILK frame (opus_decode_single_frame_part.patch).
+    // Units that don't fit wait for later calls, decoded from the packet the caller passes again,
+    // so it is never copied.
     if (nb_samples <= 0) {
         bytes_consumed = input_len;  // A malformed packet is dropped
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
@@ -248,9 +229,9 @@ OpusPacketResult OpusPacketDecoder::emit_packet(const uint8_t* packet, size_t pa
                                                 uint8_t* output, size_t usable,
                                                 size_t& bytes_written, size_t& bytes_consumed) {
     const OpusPacketResult result = this->emit(packet, packet_len, output, usable, bytes_written);
-    // The packet is done with once every unit is decoded (the last may wait in hold_), or once an
-    // error dropped it (emit() clears the units on error)
-    if (result < 0 || this->next_unit_ >= this->unit_count_) {
+    // The packet is done with once every unit is decoded, or once an error dropped it (emit()
+    // clears the units on error)
+    if (this->next_unit_ >= this->unit_count_) {
         bytes_consumed = packet_len;
     }
     return result;
@@ -268,7 +249,7 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
     if (bytes_per_frame == 0) {
         return this->ensure_decoder();
     }
-    if (output_size_bytes < bytes_per_frame) {
+    if (output_size_bytes < this->pcm_format_.min_output_bytes()) {
         return OPUS_PACKET_DECODER_ERROR_OUTPUT_BUFFER_TOO_SMALL;
     }
     const size_t usable = (output_size_bytes / bytes_per_frame) * bytes_per_frame;
@@ -302,29 +283,11 @@ OpusPacketResult OpusPacketDecoder::conceal_loss(uint8_t* output, size_t output_
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
 
-    // Each unit advances the decoder history, so allocate the holding buffer this call needs
-    // before the first: a failure then conceals nothing and can be retried, like the ones above,
-    // instead of leaving the span part concealed. The units that fit go straight to the output;
-    // hold_ takes the first one that doesn't, if any room is left for it.
     const size_t frame_samples = std::min(frame_size_samples, unit_samples);
-    const size_t last_samples = frame_size_samples - (units - 1) * frame_samples;
-    size_t room = usable;
-    for (size_t unit = 0; unit < units; ++unit) {
-        const size_t unit_bytes =
-            (unit + 1 == units ? last_samples : frame_samples) * bytes_per_frame;
-        if (room < unit_bytes) {
-            if (room >= bytes_per_frame && !this->ensure_hold(frame_samples * bytes_per_frame)) {
-                return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
-            }
-            break;
-        }
-        room -= unit_bytes;
-    }
-
     this->required_output_bytes_ = frame_size_samples * bytes_per_frame;
     this->is_plc_ = true;
     this->plc_frame_samples_ = frame_samples;
-    this->plc_last_samples_ = last_samples;
+    this->plc_last_samples_ = frame_size_samples - (units - 1) * frame_samples;
     this->unit_count_ = static_cast<uint16_t>(units);
     this->next_unit_ = 0;
     this->parts_per_frame_ = 1;
@@ -338,61 +301,26 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
                                          size_t usable, size_t& bytes_written) {
     const size_t bytes_per_frame = this->output_frame_bytes();
 
-    for (;;) {
-        if (this->hold_pos_ < this->hold_end_) {
-            size_t take = std::min(this->hold_end_ - this->hold_pos_, usable - bytes_written);
-            std::memcpy(output + bytes_written, this->hold_ + this->hold_pos_, take);
-            this->hold_pos_ += take;
-            bytes_written += take;
-            if (this->hold_pos_ == this->hold_end_) {
-                this->hold_pos_ = 0;
-                this->hold_end_ = 0;
-            }
-        }
-
-        const size_t room = usable - bytes_written;
-        if (room < bytes_per_frame || this->next_unit_ >= this->unit_count_) {
-            if (this->next_unit_ >= this->unit_count_ && this->hold_end_ == 0) {
-                this->unit_count_ = 0;
-                this->next_unit_ = 0;
-                this->packet_len_ = 0;
-                this->packet_toc_ = 0;
-            }
-            return OPUS_PACKET_DECODER_SUCCESS;
-        }
-
+    // Whole units while the next one fits the room left. The buffer holds at least 20 ms and a
+    // unit at most that, so every call decodes at least one; a unit is never split.
+    while (this->next_unit_ < this->unit_count_ &&
+           usable - bytes_written >= this->next_unit_bytes()) {
         size_t samples_written = 0;
-        OpusPacketResult result = OPUS_PACKET_DECODER_SUCCESS;
-        if (room >= this->next_unit_bytes()) {
-            // The unit fits: decode straight into the caller's buffer.
-            result = this->decode_one_unit(packet, packet_len, output + bytes_written,
-                                           room / bytes_per_frame, samples_written);
-            if (result < 0) {
-                bytes_written = 0;
-                this->reset_unit();
-                return result;
-            }
-            bytes_written += samples_written * bytes_per_frame;
-        } else {
-            // Only part fits: decode into hold_, and the top of the loop copies out what fits.
-            // hold_ is sized for a full unit, so it is reused for every unit of the packet.
-            if (!this->ensure_hold(this->unit_out_bytes_)) {
-                bytes_written = 0;
-                this->reset_unit();
-                return OPUS_PACKET_DECODER_ERROR_ALLOCATION_FAILED;
-            }
-            result = this->decode_one_unit(packet, packet_len, this->hold_,
-                                           this->hold_capacity_ / bytes_per_frame, samples_written);
-            if (result < 0) {
-                bytes_written = 0;
-                this->reset_unit();
-                return result;
-            }
-            this->hold_pos_ = 0;
-            this->hold_end_ = samples_written * bytes_per_frame;
+        const OpusPacketResult result =
+            this->decode_one_unit(packet, packet_len, output + bytes_written,
+                                  (usable - bytes_written) / bytes_per_frame, samples_written);
+        if (result < 0) {
+            bytes_written = 0;
+            this->reset_unit();
+            return result;
         }
+        bytes_written += samples_written * bytes_per_frame;
         ++this->next_unit_;
     }
+    if (this->next_unit_ >= this->unit_count_) {
+        this->reset_unit();
+    }
+    return OPUS_PACKET_DECODER_SUCCESS;
 }
 
 OpusPacketResult OpusPacketDecoder::decode_one_unit(const uint8_t* packet, size_t packet_len,

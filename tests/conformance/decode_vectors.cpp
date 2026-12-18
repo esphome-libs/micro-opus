@@ -21,9 +21,10 @@
 //   [4 bytes big-endian payload length][4 bytes big-endian encoder final range][payload bytes]
 // Vectors are decoded at 48 kHz to match the reference .dec files.
 //
-// Usage: decode_vectors <channels:1|2> <input.bit> <output.sw> [--output-bytes <n>]
+// Usage: decode_vectors <channels:1|2> <input.bit> <output.sw> [--output-bytes <n|min>]
 //
-// --output-bytes sets an n-byte output buffer to exercise partial output; the PCM must not change.
+// --output-bytes sets an n-byte output buffer, at least 20 ms (min: exactly 20 ms of the channel
+// count), to exercise partial output; the PCM must not change.
 
 #include "micro_opus/opus_packet_decoder.h"
 
@@ -47,7 +48,7 @@ uint32_t read_be32(const uint8_t* p) {
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 6) {
         std::fprintf(stderr,
-                     "Usage: %s <channels:1|2> <input.bit> <output.sw> [--output-bytes <n>]\n",
+                     "Usage: %s <channels:1|2> <input.bit> <output.sw> [--output-bytes <n|min>]\n",
                      argv[0]);
         return 2;
     }
@@ -58,16 +59,19 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    size_t output_bytes = 0;  // 0 = size for the worst-case packet
+    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, static_cast<uint8_t>(channels));
+    const size_t min_bytes = decoder.get_pcm_format().min_output_bytes();
+    size_t output_bytes = decoder.get_pcm_format().max_output_bytes();  // The worst-case packet
     if (argc == 6) {
         if (std::strcmp(argv[4], "--output-bytes") != 0) {
             std::fprintf(stderr, "Unknown option '%s'\n", argv[4]);
             return 2;
         }
-        const long requested = std::strtol(argv[5], nullptr, 10);
-        if (requested < static_cast<long>(channels) * 2) {
-            std::fprintf(stderr, "--output-bytes must be at least one frame (%d bytes)\n",
-                         channels * 2);
+        const long requested = (std::strcmp(argv[5], "min") == 0)
+                                   ? static_cast<long>(min_bytes)
+                                   : std::strtol(argv[5], nullptr, 10);
+        if (requested < static_cast<long>(min_bytes)) {
+            std::fprintf(stderr, "--output-bytes must be at least 20 ms (%zu bytes)\n", min_bytes);
             return 2;
         }
         output_bytes = static_cast<size_t>(requested);
@@ -85,9 +89,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, static_cast<uint8_t>(channels));
-    std::vector<uint8_t> out((output_bytes > 0) ? output_bytes
-                                                : decoder.get_pcm_format().max_output_bytes());
+    std::vector<uint8_t> out(output_bytes);
     std::vector<uint8_t> packet;
 
     int rc = 0;
@@ -129,15 +131,13 @@ int main(int argc, char** argv) {
         }
 
         // With --output-bytes a packet may take several calls, each passing it again until it is
-        // consumed; output still pending after that needs no input
-        bool consumed = false;
+        // consumed; nothing of it is left after that
         for (;;) {
             size_t bytes_written = 0;
             size_t bytes_consumed = 0;
-            const auto result =
-                decoder.decode(consumed ? nullptr : packet.data(), consumed ? 0 : packet.size(),
-                               out.data(), out.size(), bytes_written, bytes_consumed);
-            consumed = consumed || bytes_consumed > 0;
+            const auto result = decoder.decode(packet.data(), packet.size(), out.data(), out.size(),
+                                               bytes_written, bytes_consumed);
+            const bool consumed = bytes_consumed > 0;
             if (result != micro_opus::OPUS_PACKET_DECODER_SUCCESS) {
                 std::fprintf(stderr, "Decode failed on packet %zu: %d\n", packets, result);
                 rc = 1;
@@ -149,7 +149,11 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
-            if (consumed && decoder.get_pending_bytes() == 0) {
+            if (consumed) {
+                if (decoder.get_pending_bytes() != 0) {
+                    std::fprintf(stderr, "Output pending after packet %zu was consumed\n", packets);
+                    rc = 1;
+                }
                 break;
             }
             if (bytes_written == 0) {

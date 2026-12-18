@@ -10,9 +10,10 @@
 # Usage: run_vectors.sh <decode_vectors> <opus_compare> <vector_dir> [tmpdir] [rate] [out_bytes]
 #   tmpdir    defaults to the current directory (scratch .sw files land in $PWD if omitted).
 #   rate      defaults to 48000 (all RFC 8251 vectors are 48 kHz).
-#   out_bytes decodes through an output buffer of that many bytes (partial output) and requires
-#             the result byte-identical to a whole-packet decode. That decode is what
-#             conformance_vectors checks against the reference, so opus_compare is skipped.
+#   out_bytes decodes through an output buffer of that many bytes, at least 20 ms ("min": exactly
+#             20 ms of each channel count), and requires the result byte-identical to a
+#             whole-packet decode. That decode is what conformance_vectors checks against the
+#             reference, so opus_compare is skipped.
 set -uo pipefail
 
 if [ "$#" -lt 3 ]; then
@@ -32,7 +33,11 @@ mkdir -p "$TMP"
 SUFFIX=""
 if [ -n "$OUT_BYTES" ]; then
     SUFFIX=".partial"
-    echo "Partial output: decoding with a ${OUT_BYTES}-byte output buffer"
+    if [ "$OUT_BYTES" = "min" ]; then
+        echo "Partial output: decoding with a 20 ms output buffer"
+    else
+        echo "Partial output: decoding with a ${OUT_BYTES}-byte output buffer"
+    fi
 fi
 
 shopt -s nullglob
