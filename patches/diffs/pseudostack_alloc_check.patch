@@ -159,7 +159,7 @@
 +# endif
 +#else /* NONTHREADSAFE_PSEUDOSTACK */
 +# ifdef ENABLE_VALGRIND
-+#define PSEUDOSTACK_READY() (global_stack!=0 || ((global_stack=(char*)opus_alloc_scratch(GLOBAL_STACK_SIZE*2))!=0 && (global_stack_top=global_stack+(GLOBAL_STACK_SIZE*2),1)))
++#define PSEUDOSTACK_READY() (global_stack!=0 || ((global_stack=scratch_ptr=(char*)opus_alloc_scratch(GLOBAL_STACK_SIZE*2))!=0 && (global_stack_top=global_stack+(GLOBAL_STACK_SIZE*2),1)))
 +# else
 +#define PSEUDOSTACK_READY() (global_stack!=0 || (global_stack=scratch_ptr=(char*)opus_alloc_scratch(GLOBAL_STACK_SIZE))!=0)
 +# endif

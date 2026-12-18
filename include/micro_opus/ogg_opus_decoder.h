@@ -128,9 +128,11 @@ enum OggOpusResult : int8_t {
  *       returns OGG_OPUS_ALLOCATION_FAILED before it reads any input or resumes a
  *       packet in flight, consuming nothing, so the retry loses no audio. Any call
  *       after the headers can see this on a thread that has no pseudostack yet,
- *       including after reset() or when the decoder moves to a new thread. A
- *       failure that consumed nothing (bytes_consumed is 0) is safe to retry with
- *       the same input; that tells it apart from the holding-buffer case below.
+ *       including after reset() or when the decoder moves to a new thread.
+ *       bytes_consumed doesn't tell this case apart from the holding-buffer one
+ *       below, which consumes nothing either when the packet is in the demuxer's
+ *       buffer. To rule this case out, call opus_ensure_pseudostack() (opus.h) on
+ *       the decoding thread before decoding.
  *
  *       **Subsequent calls**: Once the decoder state is allocated, a multistream
  *       stream never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
