@@ -204,7 +204,7 @@ Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacket
 
 Floating-point builds with a pseudostack below 69,632 bytes, or in alloca mode, decode every packet one unit at a time, even one that fits (see [Pseudostack Sizing](#pseudostack-sizing)). In floating-point builds a packet decoded one unit at a time is soft-clipped per unit, so audio exceeding full scale can differ slightly from a whole-packet decode; otherwise the output is byte-identical whatever the buffer size.
 
-Multistream streams (more than two channels, or any channel mapping family other than 0) are the exception: they decode whole packets, so the buffer must hold the whole packet. Size it for 120 ms of every channel (`sample_rate * 3 / 25 * get_channels() * 2` bytes, 34,560 at 48 kHz 5.1) once the OpusHead is read, before the first audio. A packet that doesn't fit is consumed and dropped with `OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL`, and `get_required_output_buffer_size()` then gives the size it needed; growing the buffer and calling again doesn't bring that packet back.
+Multistream streams (more than two channels, or any channel mapping family other than 0) are the exception: they decode whole packets, so the buffer must hold the whole packet. Size it for 120 ms of every channel (`sample_rate * 3 / 25 * get_channels() * 2` bytes, 69,120 at 48 kHz 5.1) once the OpusHead is read, before the first audio. A packet that doesn't fit is consumed and dropped with `OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL`, and `get_required_output_buffer_size()` then gives the size it needed; growing the buffer and calling again doesn't bring that packet back.
 
 ## Memory Usage
 
