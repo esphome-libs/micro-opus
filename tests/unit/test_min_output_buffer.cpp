@@ -24,7 +24,8 @@
 // (packets decoded straight from it) and in small chunks (packets from the demuxer's buffer).
 // Both decoders run it with the allocation hooks (src/test_hooks.h) armed once the decoder state
 // exists: after the first audio (OpusPacketDecoder) or the first audio packet (OggOpusDecoder,
-// so the calls that window pre-skip are covered too).
+// so the calls that window pre-skip are covered too). The hooks catch the decoders' allocator
+// (decoder_buffer_alloc()) and libopus' pseudostack, not plain malloc/new or stack buffers.
 // The reference is raw libopus, one opus_decode() per packet, windowed by the same pre-skip and
 // end trimming rules.
 //
@@ -777,10 +778,11 @@ void test_rejected_packet(const Stream& stream, uint32_t rate, int channels) {
 // End trimming inside a 40 or 60 ms SILK frame, with 20 ms of output: the stream ends once its
 // last visible sample is out (the rest of the frame left undecoded), the next call hits the end of
 // the stream, and after reset() another SILK stream decodes as on a fresh decoder
-void test_trimmed_silk_end(const Stream& stream, const Stream& next, uint32_t rate, int channels) {
-    // Keep 25 ms of the last packet's last 40 or 60 ms frame
+void test_trimmed_silk_end(const Stream& stream, const Stream& next, uint32_t rate, int channels,
+                           int keep_48k) {
+    // Keep keep_48k samples of the last packet's last 40 or 60 ms frame
     const int frame_48k = stream.config->frame_samples * (48000 / stream.config->rate);
-    const int trim = frame_48k - 1200;
+    const int trim = frame_48k - keep_48k;
     const Bytes ogg = make_ogg(stream, 312, trim);
     OggFeed feed(ogg, 0, rate, channels);
     int allocs = 0;
@@ -839,9 +841,13 @@ int main() {
             continue;
         }
         std::printf("  %s\n", stream.config->name);
-        for (const uint32_t rate : RATES) {
-            test_trimmed_silk_end(stream, silk_60ms_8k, rate, 1);
-            test_trimmed_silk_end(stream, silk_60ms_stereo, rate, 2);
+        // Keeping 15 ms leaves the frame's later 20 ms parts undecoded in 40 and 60 ms frames;
+        // keeping 25 ms leaves one only in a 60 ms frame (a 40 ms frame's two parts both show)
+        for (const int keep_48k : {720, 1200}) {
+            for (const uint32_t rate : RATES) {
+                test_trimmed_silk_end(stream, silk_60ms_8k, rate, 1, keep_48k);
+                test_trimmed_silk_end(stream, silk_60ms_stereo, rate, 2, keep_48k);
+            }
         }
     }
 

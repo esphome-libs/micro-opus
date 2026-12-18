@@ -185,10 +185,11 @@ public:
  * that needs it (an encode or decode), so a decoder moved to a new thread can return the same
  *       retryable error there, consuming nothing.
  *
- * @note Memory: the libopus state is the only allocation, and it lives until the decoder is
- *       destroyed. reset() keeps it, so a decoder reused across streams allocates only after a
- *       switch from mono to stereo. Output goes straight into the caller's buffer: the decoder
- *       never copies a packet or holds decoded audio. To release the memory, destroy the decoder.
+ * @note Memory: the libopus state is the decoder's only allocation (libopus' per-thread
+ *       pseudostack aside; see Lazy Allocation), and it lives until the decoder is destroyed.
+ *       reset() keeps it, so a decoder reused across streams allocates only after a switch
+ *       from mono to stereo. Output goes straight into the caller's buffer: the decoder never
+ *       copies a packet or holds decoded audio. To release the memory, destroy the decoder.
  *
  * @note Channels: mono and stereo only (Opus channel mapping family 0). A raw stream provides no
  *       channel mapping table, which multistream (> 2 channels) decoding would require.
@@ -204,9 +205,10 @@ public:
  *    again
  *
  * The contract: pass an output buffer of at least 20 ms on every call and advance the input by
- * bytes_consumed. That always works, with no allocation beyond the decoder state. A packet longer
- * than the buffer takes several calls, each passing the same packet (bytes_consumed stays 0 until
- * its last unit is decoded); once it is consumed, nothing of it is left. Only concealment longer
+ * bytes_consumed. That always works, with no allocation beyond the decoder state and the
+ * pseudostack. A packet longer than the buffer takes several calls, each passing the same packet
+ * (bytes_consumed stays 0 until its last unit is decoded); once it is consumed, nothing of it is
+ * left. Only concealment longer
  * than the buffer leaves output to drain with decode(nullptr, 0, ...) while get_pending_bytes() is
  * nonzero.
  *
@@ -227,8 +229,14 @@ public:
  *         auto result = decoder.decode(p.data, p.size, reinterpret_cast<uint8_t*>(pcm.data()),
  *                                      pcm.size() * sizeof(int16_t), bytes_written,
  *                                      bytes_consumed);
+ *         if (result == micro_opus::OPUS_PACKET_DECODER_ERROR_DECODE_FAILED) {
+ *             break;  // The packet is dropped (bytes_consumed is its length); go on to the next
+ *         }
  *         if (result < 0) {
- *             break;  // A decode error consumes (drops) the packet; see OpusPacketResult
+ *             // ALLOCATION_FAILED consumed nothing: the same call can be retried later. Moving
+ *             // on to another packet instead leaves this one in flight, and every later packet
+ *             // is refused (INPUT_INVALID) until reset().
+ *             return handle_error(result);
  *         }
  *         // bytes_written is the total across all channels; e.g. 20 ms of stereo at 48 kHz
  *         // is 960 frames => 1920 samples => 3840 bytes.
@@ -357,8 +365,9 @@ public:
     /// unit.
     /// @note Floating-point builds soft-clip a packet per unit (each Opus frame, or each 20 ms part
     ///       of a 40 or 60 ms SILK frame) when it doesn't fit the buffer, or always when the
-    ///       pseudostack is below 69632 bytes (such a build decodes one unit at a time to stay
-    ///       within it), so audio exceeding full scale can differ from a whole-packet decode.
+    ///       pseudostack is below 69632 bytes or in alloca mode (such a build decodes one unit at
+    ///       a time to stay within it), so audio exceeding full scale can differ from a
+    ///       whole-packet decode.
     MICRO_OPUS_NODISCARD OpusPacketResult decode(const uint8_t* input, size_t input_len,
                                                  uint8_t* output, size_t output_size_bytes,
                                                  size_t& bytes_written, size_t& bytes_consumed);

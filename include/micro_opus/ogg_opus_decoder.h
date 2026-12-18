@@ -84,8 +84,9 @@ enum OggOpusResult : int8_t {
 
     // Resource errors (memory and buffer issues)
     OGG_OPUS_ALLOCATION_FAILED = -4,        ///< Memory allocation failed
-    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer below 20 ms (mono/stereo), or
-                                            ///< below the packet (multistream)
+    OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL = -5,  ///< Output buffer below 20 ms (mono/stereo, nothing
+                                            ///< consumed), or below the packet (multistream:
+                                            ///< the packet is dropped)
 
     // Opus decode errors (issues from the Opus decoder itself)
     OGG_OPUS_DECODE_ERROR = -6  ///< Opus decode failed (corrupted/invalid packet)
@@ -135,8 +136,10 @@ enum OggOpusResult : int8_t {
  *
  *       **Subsequent calls**: Once the decoder state is allocated, decode()
  *       never returns OGG_OPUS_ALLOCATION_FAILED again, except for the
- *       pseudostack on a thread that has none yet. Decoding allocates nothing
- *       else, whatever the output buffer size: output goes straight into it.
+ *       pseudostack on a thread that has none yet. Nothing is allocated for
+ *       output, whatever the output buffer size: it goes straight into your
+ *       buffer. The Ogg demuxer's buffer can still grow, for a packet split
+ *       across pages or input chunks.
  *
  *       **Across reset()**: Allocations live until the decoder is destroyed.
  *       reset() keeps them, and the next stream reuses them, so decoding the
@@ -162,14 +165,19 @@ enum OggOpusResult : int8_t {
  * @note Output buffer size: for mono and stereo streams (channel mapping
  *       family 0), pass at least 20 ms of output at the output sample rate on
  *       every call (sample_rate / 50 * get_channels() * 2 bytes) and advance the
- *       input by bytes_consumed. That always works, with no allocation beyond
- *       the decoder state. Before the OpusHead is parsed the channel count is
+ *       input by bytes_consumed. That always works, with no allocation for
+ *       output (the decoder state is allocated once, and the demuxer's buffer
+ *       grows only for a packet split across pages or input chunks). Before
+ *       the OpusHead is parsed the channel count is
  *       unknown; 20 ms of stereo at the output rate (3840 bytes at 48 kHz)
  *       always works for these streams, and calls that only parse headers take
  *       any buffer. Multistream streams (more than two channels, or a channel
  *       mapping family other than 0) are the exception: they decode whole
- *       packets, so the buffer must hold get_required_output_buffer_size() bytes
- *       (at most 120 ms of every channel).
+ *       packets, so the buffer must hold the whole packet: size it for 120 ms
+ *       of every channel (sample_rate * 3 / 25 * get_channels() * 2 bytes)
+ *       before the first audio. A packet that doesn't fit is consumed and
+ *       dropped with OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL, and
+ *       get_required_output_buffer_size() then gives the size it needed.
  *
  * Usage:
  * 1. Create decoder instance (constructor always succeeds)
@@ -288,8 +296,9 @@ public:
      * returns the rejection. The output buffer's contents are unspecified after any error.
      *
      * @note Multistream streams (more than two channels, or a channel mapping family other than
-     *       0) are the exception: they decode whole packets, so the buffer must hold
-     *       get_required_output_buffer_size() bytes.
+     *       0) are the exception: they decode whole packets, so the buffer must hold the whole
+     *       packet (120 ms of every channel holds any). A packet that doesn't fit is consumed and
+     *       dropped with OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL; retrying doesn't bring it back.
      *
      * @param input Pointer to input Ogg Opus data (may be nullptr only when input_len is 0).
      *              Must not overlap output: most packets are decoded straight from it.
@@ -299,8 +308,8 @@ public:
      *               16-bit signed PCM samples (int16_t).
      * @param output_size Number of bytes available in output buffer: once decoding begins, at
      *                    least 20 ms (sample rate / 50 * get_channels() * 2 bytes) for mono and
-     *                    stereo streams, and get_required_output_buffer_size() for multistream
-     *                    ones. Calls that only parse headers take any size.
+     *                    stereo streams, and the whole packet (up to 120 ms of every channel)
+     *                    for multistream ones. Calls that only parse headers take any size.
      * @param bytes_consumed [OUT] Number of input bytes consumed (may be buffered internally).
      *                       A packet still being decoded from the input is left unconsumed.
      * @param samples_decoded [OUT] Number of PCM samples decoded (per channel)
@@ -314,7 +323,8 @@ public:
      *             a thread that has none yet, consuming nothing. See the class-level Lazy
      *             Allocation note.
      *           - OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL: Output buffer below 20 ms (mono and
-     *             stereo; consumes nothing) or below the packet (multistream)
+     *             stereo; consumes nothing) or below the packet (multistream; the packet
+     *             is consumed and dropped)
      *           - OGG_OPUS_INPUT_INVALID: Invalid stream, or one this build can't
      *             decode: an unsupported multistream layout, or a stream that needs the
      *             multistream decoder (channel mapping family other than 0) when the
@@ -416,8 +426,8 @@ public:
      * @brief Get the output buffer size that holds the last packet in one call
      *
      * This method returns the buffer size (in bytes) for the most recently processed audio
-     * packet. Multistream streams need it; mono and stereo streams take any buffer of at least
-     * 20 ms (see decode()).
+     * packet. After a multistream OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL it is the size the dropped
+     * packet needed; mono and stereo streams take any buffer of at least 20 ms (see decode()).
      *
      * The returned value accounts for:
      * - Number of samples in the packet (based on frame size and frame count)

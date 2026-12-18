@@ -10,7 +10,7 @@ An embedded-focused wrapper for the Opus audio codec. Designed as an ESP-IDF com
 ## Features
 
 - **Ogg Opus container support**: C++ streaming decoder with zero-copy optimization
-- **20 ms output buffers**: An output buffer of 20 ms (3,840 bytes at 48 kHz stereo) decodes any mono or stereo stream with no allocation beyond the decoder state; longer packets are output across several calls. See [Output Buffer Size](#output-buffer-size)
+- **20 ms output buffers**: An output buffer of 20 ms (3,840 bytes at 48 kHz stereo) decodes any mono or stereo stream with no allocation for output; longer packets are output across several calls. See [Output Buffer Size](#output-buffer-size)
 - **Xtensa DSP optimizations**: ~17-25% faster decoding on ESP32/ESP32-S3 (see [DSP Instructions](#xtensa-dsp-instructions))
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback
 - **Thread-safe**: A per-thread pseudostack (57,344 bytes fixed-point, 120,000 floating-point by default) enables concurrent usage with small task stacks
@@ -191,7 +191,7 @@ See the [decode benchmark example](examples/decode_benchmark) for a complete wor
 
 ### Output Buffer Size
 
-For mono and stereo streams (channel mapping family 0), the contract is: pass an output buffer of at least 20 ms on every `decode()` call, and advance your input by `bytes_consumed`. That always works, with no heap allocation beyond the decoder state and no extra stack. 20 ms is `sample_rate / 50 * channels * 2` bytes at the decoder's output rate and channel count: 3,840 bytes at 48 kHz stereo, 320 bytes at 8 kHz mono. A smaller buffer gets `OUTPUT_BUFFER_TOO_SMALL` and consumes nothing. Before `OggOpusDecoder` has read the OpusHead the channel count is unknown, so use 20 ms of stereo at the output rate (3,840 bytes at 48 kHz), which always works; calls that only parse headers take any buffer.
+For mono and stereo streams (channel mapping family 0), the contract is: pass an output buffer of at least 20 ms on every `decode()` call, and advance your input by `bytes_consumed`. That always works, with no heap allocation or extra stack for output: only the decoder state, the pseudostack and, for `OggOpusDecoder`, the demuxer's buffer (which grows for a packet split across pages or input chunks) are allocated. 20 ms is `sample_rate / 50 * channels * 2` bytes at the decoder's output rate and channel count: 3,840 bytes at 48 kHz stereo, 320 bytes at 8 kHz mono. A smaller buffer gets `OUTPUT_BUFFER_TOO_SMALL` and consumes nothing. Before `OggOpusDecoder` has read the OpusHead the channel count is unknown, so use 20 ms of stereo at the output rate (3,840 bytes at 48 kHz), which always works; calls that only parse headers take any buffer.
 
 A packet that fits the buffer is decoded in one call. A longer one (40, 60 or up to 120 ms) is decoded in units of at most 20 ms, straight into your buffer: an Opus frame of 20 ms or less, or a 20 ms part of a 40 or 60 ms SILK frame (decoded 20 ms at a time by `opus_decode_single_frame_part()`, from `patches/diffs/opus_decode_single_frame_part.patch`). Each call decodes whole units while the next one fits the room left and never splits a unit; the rest of the packet is decoded on the following calls. Neither decoder copies the packet, so its bytes must still be there on those calls:
 
@@ -204,7 +204,7 @@ Keep calling until `get_pending_samples()` (`get_pending_bytes()` on `OpusPacket
 
 Floating-point builds with a pseudostack below 69,632 bytes, or in alloca mode, decode every packet one unit at a time, even one that fits (see [Pseudostack Sizing](#pseudostack-sizing)). In floating-point builds a packet decoded one unit at a time is soft-clipped per unit, so audio exceeding full scale can differ slightly from a whole-packet decode; otherwise the output is byte-identical whatever the buffer size.
 
-Multistream streams (more than two channels, or any channel mapping family other than 0) are the exception: they decode whole packets, so the buffer must hold `get_required_output_buffer_size()` bytes (up to 120 ms of every channel). On `OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL`, grow the buffer to that size and call again.
+Multistream streams (more than two channels, or any channel mapping family other than 0) are the exception: they decode whole packets, so the buffer must hold the whole packet. Size it for 120 ms of every channel (`sample_rate * 3 / 25 * get_channels() * 2` bytes, 34,560 at 48 kHz 5.1) once the OpusHead is read, before the first audio. A packet that doesn't fit is consumed and dropped with `OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL`, and `get_required_output_buffer_size()` then gives the size it needed; growing the buffer and calling again doesn't bring that packet back.
 
 ## Memory Usage
 

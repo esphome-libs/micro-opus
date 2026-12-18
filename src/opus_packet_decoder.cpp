@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <climits>
-#include <cstring>
 
 namespace micro_opus {
 
@@ -168,9 +167,6 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
     if (input == nullptr || input_len == 0) {
         return OPUS_PACKET_DECODER_ERROR_INPUT_INVALID;
     }
-    this->is_plc_ = false;
-    this->plc_frame_samples_ = 0;
-    this->plc_last_samples_ = 0;
 
     int nb_samples =
         opus_packet_get_nb_samples(input, static_cast<opus_int32>(input_len),

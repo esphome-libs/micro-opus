@@ -504,8 +504,10 @@ OggOpusResult OggOpusDecoder::handle_audio_packet(const uint8_t* packet_data, si
     window_pos_ = 0;
     // Units left for later calls are decoded from the packet's bytes (consumed is 0 until all are)
     packet_in_flight_ = packet_decoder_->get_pending_bytes() > 0;
-    flight_packet_len_ = packet_len;
-    flight_packet_toc_ = packet_data[0];
+    if (packet_in_flight_) {
+        flight_packet_len_ = packet_len;
+        flight_packet_toc_ = packet_data[0];
+    }
     return emit_audio(first_piece_bytes, packet_data, packet_len, output, output_size,
                       samples_decoded);
 }
@@ -748,11 +750,13 @@ void OggOpusDecoder::reset() {
 size_t OggOpusDecoder::min_output_bytes() const {
     const size_t frame_bytes = static_cast<size_t>(output_channels_) * sizeof(int16_t);
     if (opus_head_ && opus_head_->channel_mapping == 0) {
-        // Mono/stereo: 20 ms, the longest unit the packet decoder writes
+        // Mono/stereo: 20 ms, the longest unit the packet decoder writes. The same as
+        // PcmFormat::min_output_bytes(), computed here because decode() checks it before the
+        // packet decoder is set up for this stream (it may still hold an earlier stream's format)
         constexpr uint32_t UNITS_PER_SECOND = 50U;
         return (sample_rate_ / UNITS_PER_SECOND) * frame_bytes;
     }
-    // Multistream decodes whole packets (see get_required_output_buffer_size())
+    // Multistream decodes whole packets, checked against each packet in handle_audio_packet()
     return frame_bytes;
 }
 

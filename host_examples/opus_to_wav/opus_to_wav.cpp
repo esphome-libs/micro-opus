@@ -62,7 +62,7 @@ int main(int argc, char* argv[]) {
     try {
         const char* input_file = nullptr;
         const char* output_file = nullptr;
-        size_t output_frames = 0;  // 0 = size the buffer for a whole packet
+        size_t output_frames = 0;  // 0 = 20 ms (120 ms for more than two channels)
         size_t chunk_size = DEFAULT_CHUNK_SIZE;
 
         for (int i = 1; i < argc; ++i) {
@@ -75,8 +75,9 @@ int main(int argc, char* argv[]) {
                 }
                 const long value = std::strtol(argv[++i], nullptr, 10);
                 if (is_frames) {
+                    // The 20 ms minimum depends on the stream's rate, checked once it is known
                     if (value < 1 || value > 65536) {
-                        std::cerr << "Error: --output-frames must be between 1 and 65536\n";
+                        std::cerr << "Error: --output-frames must be at most 65536\n";
                         return 1;
                     }
                     output_frames = static_cast<size_t>(value);
@@ -114,8 +115,8 @@ int main(int argc, char* argv[]) {
         // Input buffer - just read chunks sequentially, decoder handles buffering internally
         std::vector<uint8_t> input_buffer(chunk_size);
 
-        // Output PCM buffer - resized to --output-frames once the format is known, or grown if a
-        // packet needs more room
+        // Output PCM buffer - resized once the format is known: to --output-frames, or to 120 ms
+        // for a multistream stream of more than two channels, which decodes whole packets
         std::vector<int16_t> pcm_buffer(DEFAULT_PCM_SAMPLES);
 
         WavWriter* wav_writer = nullptr;
@@ -182,6 +183,13 @@ int main(int argc, char* argv[]) {
                         pcm_buffer.assign(output_frames * channels, 0);
                         std::cout << "  Output buffer: " << output_frames << " frames ("
                                   << pcm_buffer.size() * sizeof(int16_t) << " bytes)\n";
+                    } else if (channels > 2) {
+                        // 120 ms, the longest packet
+                        constexpr size_t MAX_PACKET_MS = 120;
+                        constexpr size_t MS_PER_SECOND = 1000;
+                        pcm_buffer.assign(static_cast<size_t>(sample_rate) * MAX_PACKET_MS /
+                                              MS_PER_SECOND * channels,
+                                          0);
                     }
 
                     // Create WAV writer with decoder's format
@@ -196,16 +204,14 @@ int main(int argc, char* argv[]) {
 
                 // Standard C error checking: result != 0 means error
                 if (result != 0) {
-                    // Handle buffer too small (multistream only) by resizing and retrying
-                    if (result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL) {
-                        size_t required_bytes = decoder.get_required_output_buffer_size();
-                        size_t required_samples = required_bytes / sizeof(int16_t);
-                        if (required_samples > pcm_buffer.size()) {
-                            std::cout << "Resizing PCM buffer from " << pcm_buffer.size() << " to "
-                                      << required_samples << " samples\n";
-                            pcm_buffer.resize(required_samples);
-                            continue;  // Retry decode with larger buffer
-                        }
+                    // Multistream decodes whole packets and drops one that doesn't fit, so a
+                    // retry can't recover it
+                    if (result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL &&
+                        decoder.get_required_output_buffer_size() > 0) {
+                        std::cerr << "Error: a packet needs "
+                                  << decoder.get_required_output_buffer_size() / sizeof(int16_t) /
+                                         decoder.get_channels()
+                                  << " output frames; pass a larger --output-frames\n";
                     }
 
                     // Error occurred - provide detailed error information

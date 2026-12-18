@@ -62,7 +62,8 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 5. **20 ms output contract** - For mono and stereo streams the caller passes at least 20 ms of
    output on every `decode()` call (`PcmFormat::min_output_bytes()`; below it,
    `OUTPUT_BUFFER_TOO_SMALL`, consuming nothing) and advances its input by `bytes_consumed`; that
-   always works with no allocation beyond the decoder state and the pseudostack. There is no
+   always works with no allocation for output (only the decoder state, the pseudostack and the
+   Ogg demuxer's buffer are allocated). There is no
    holding buffer. A packet that doesn't fit is decoded unit by unit straight into the caller's
    buffer, whole units while the next fits, never splitting one: a unit is an Opus frame of at most
    20 ms (`opus_decode_single_frame()`, from `opus_decode_single_frame.patch`, which takes the
@@ -76,8 +77,8 @@ cmake -DENABLE_SANITIZERS=ON .. && make
    buffer to keep decoder history, and resets the packet decoder instead of decoding an
    end-trimmed tail. Floating-point builds with a pseudostack below 69632, or in alloca mode,
    always decode unit by unit, even when the packet fits (`WHOLE_PACKET_DECODE_FITS_PSEUDOSTACK`).
-   Multistream is the exception: it decodes whole packets and needs
-   `get_required_output_buffer_size()`
+   Multistream is the exception: it decodes whole packets, and a packet that doesn't fit the
+   buffer is consumed and dropped with `OUTPUT_BUFFER_TOO_SMALL`
 
 ## Configuration (Kconfig)
 
@@ -154,8 +155,9 @@ git add lib/opus
   `host_examples/opus_to_wav/test_partial_output.py`. The one exception is float soft clipping,
   which runs per unit, so audio past full scale can differ
 - **Never reintroduce allocation for partial output** - `test_min_output_buffer` arms the
-  allocation hooks after the first audio and fails on any allocation, including in
-  `OggOpusDecoder`'s pre-skip, end-trim and rejected-packet paths
+  allocation hooks once the decoder state exists and fails if `decoder_buffer_alloc()` or the
+  pseudostack allocates, including in `OggOpusDecoder`'s pre-skip, end-trim and rejected-packet
+  paths. The hooks don't see plain `malloc`/`new` or stack buffers, so review for those too
 - **Only a 40/60 ms SILK frame splits below a frame** - libopus decodes it as 20 ms SILK frames,
   which `opus_decode_single_frame_part.patch` returns one per call; its CELT start/end steps
   (redundancy, transition fades) must keep upstream's order, and a frame after a non-SILK frame

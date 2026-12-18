@@ -151,7 +151,7 @@ static void log_stats(const char* prefix, const char* name, Stats* s) {
 }
 
 // Decode the full test audio file and return results. The output buffer holds 20 ms, the
-// decoder's minimum for mono and stereo streams; it grows only for multistream packets.
+// decoder's minimum for mono and stereo streams (a multistream stream would need 120 ms).
 static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_size) {
     DecodeResult result{};
     init_stats(&result.frame_stats);
@@ -186,7 +186,7 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
 
         int64_t frame_time = esp_timer_get_time() - frame_start;
 
-        // Once initialized, allocate the PCM buffer (auto-resized below if needed)
+        // Once initialized, allocate the PCM buffer
         if (pcm_buffer.empty() && decoder.is_initialized()) {
             pcm_buffer.resize(static_cast<size_t>(decoder.get_sample_rate() / 50) *
                               decoder.get_channels());
@@ -197,19 +197,8 @@ static DecodeResult decode_full_file(const uint8_t* audio_data, size_t audio_siz
             update_stats(&result.frame_stats, frame_time, samples_decoded);
         }
 
-        // Check for errors
+        // Check for errors (the bundled streams are mono or stereo, so 20 ms always fits)
         if (decode_result != micro_opus::OGG_OPUS_OK) {
-            // Multistream needs a whole packet: resize and retry
-            if (decode_result == micro_opus::OGG_OPUS_OUTPUT_BUFFER_TOO_SMALL) {
-                size_t required_bytes = decoder.get_required_output_buffer_size();
-                size_t required_samples = required_bytes / sizeof(int16_t);
-                if (required_samples > pcm_buffer.size()) {
-                    ESP_LOGI(TAG, "Resizing PCM buffer from %zu to %zu samples", pcm_buffer.size(),
-                             required_samples);
-                    pcm_buffer.resize(required_samples);
-                    continue;  // Retry decode with larger buffer
-                }
-            }
             result.success = false;
             break;
         }

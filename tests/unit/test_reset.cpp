@@ -48,8 +48,11 @@ constexpr size_t MAX_CHANNELS = 6;
 // Holds any packet of these streams in one call (40 ms packets of 20 ms frames, at most 6
 // channels)
 constexpr size_t WHOLE_BUFFER_SAMPLES = static_cast<size_t>(FRAME_SAMPLES) * 2 * MAX_CHANNELS;
-// 20 ms of stereo, the smallest buffer that always works: a 40 ms packet takes two calls
+// 20 ms of stereo, the smallest buffer that always works for stereo: a 40 ms packet takes two
+// calls. Mono takes FRAME_SAMPLES; OUTPUT_TWENTY_MS asks decode_ogg() for 20 ms of the stream's
+// own channels.
 constexpr size_t TWENTY_MS_SAMPLES = static_cast<size_t>(FRAME_SAMPLES) * 2;
+constexpr size_t OUTPUT_TWENTY_MS = 0;
 
 int g_failures = 0;
 
@@ -170,6 +173,7 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono, const Packe
     std::printf("OpusPacketDecoder reuse across reset()\n");
     constexpr size_t WHOLE = WHOLE_BUFFER_SAMPLES * sizeof(int16_t);
     constexpr size_t SMALL = TWENTY_MS_SAMPLES * sizeof(int16_t);  // 20 ms of stereo
+    constexpr size_t SMALL_MONO = SMALL / 2;                       // 20 ms of mono
     constexpr int16_t GAIN = 3 * 256;                              // +3 dB in Q7.8
 
     const Pcm ref_stereo = fresh_packet_decode(RATE, 2, 0, stereo);
@@ -210,7 +214,12 @@ void test_packet_decoder(const Packets& stereo, const Packets& mono, const Packe
         "a packet left in flight before a mid-packet reset");
     dec.reset(RATE, 1);
     check(dec.get_pending_bytes() == 0, "reset(rate, channels) drops the packet in flight");
-    check(decode_packets(dec, mono40, SMALL, out) && out == ref_mono,
+    check(dec.decode(mono40[0].data(), mono40[0].size(), reinterpret_cast<uint8_t*>(small.data()),
+                     SMALL_MONO, written, consumed) == micro_opus::OPUS_PACKET_DECODER_SUCCESS &&
+              consumed == 0 && dec.get_pending_bytes() > 0,
+          "a 40 ms mono packet through 20 ms of mono is left in flight");
+    dec.reset(RATE, 1);
+    check(decode_packets(dec, mono40, SMALL_MONO, out) && out == ref_mono,
           "mono after a mid-packet reset, 20 ms buffer");
 
     // Formats libopus refuses fail on decode, and a later valid format still works
@@ -295,12 +304,18 @@ std::vector<uint8_t> mux(const std::vector<uint8_t>& head, const Packets& packet
 }
 
 // Decode a whole stream, draining pending output; false on any error or stall
+// output_samples is the buffer size in int16 values, or OUTPUT_TWENTY_MS for exactly 20 ms of the
+// stream's output channels (20 ms of stereo until the OpusHead gives the channel count)
 bool decode_ogg(OggOpusDecoder& dec, const std::vector<uint8_t>& stream, size_t output_samples,
                 Pcm& out) {
     out.clear();
-    Pcm buffer(output_samples);
+    const bool twenty_ms = output_samples == OUTPUT_TWENTY_MS;
+    Pcm buffer(twenty_ms ? TWENTY_MS_SAMPLES : output_samples);
     size_t pos = 0;
     while (pos < stream.size() || dec.get_pending_samples() > 0) {
+        if (twenty_ms && dec.is_initialized()) {
+            buffer.resize(static_cast<size_t>(dec.get_sample_rate() / 50) * dec.get_channels());
+        }
         size_t consumed = 0;
         size_t samples = 0;
         const uint8_t* input = (pos < stream.size()) ? stream.data() + pos : nullptr;
@@ -360,10 +375,10 @@ void test_ogg_decoder(const OggStreams& st) {
                      {st.stereo_gain, st.stereo, st.surround6_gain, st.surround6, st.stereo_gain},
                      WHOLE_BUFFER_SAMPLES);
 
-    // 20 ms of output, so each 40 ms packet takes two calls (family 0 only; multistream needs a
-    // whole-packet buffer)
+    // 20 ms of each stream's output, so each 40 ms packet takes two calls (family 0 only;
+    // multistream needs a whole-packet buffer)
     run_ogg_sequence("20 ms output buffer", 0, {st.stereo40, st.mono40, st.stereo40, st.mono40},
-                     TWENTY_MS_SAMPLES);
+                     OUTPUT_TWENTY_MS);
 
     // A reset with a packet still in flight, then a stream of another layout
     std::printf("OggOpusDecoder mid-packet reset\n");
