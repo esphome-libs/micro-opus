@@ -21,6 +21,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #ifndef __CPPCHECK__
 #include "test_audio_music.h"
@@ -54,7 +55,7 @@ class PcmSource {
 public:
     PcmSource(uint32_t fs, uint8_t ch, const probe_stack_t* aux, const probe_stack_t* restore,
               float speech_s, float music_s)
-        : fs_(fs), ch_(ch), aux_(aux), restore_(restore) {
+        : fs_(fs), ch_(ch), aux_(aux), restore_(restore), buf_(static_cast<size_t>(fs / 50U) * ch) {
         seg_samples_[0] = static_cast<size_t>(speech_s * static_cast<float>(fs));
         seg_samples_[1] = static_cast<size_t>(music_s * static_cast<float>(fs));
         this->open(0);
@@ -65,7 +66,8 @@ public:
     PcmSource(const PcmSource&) = delete;
     PcmSource& operator=(const PcmSource&) = delete;
 
-    // Fills one frame. Returns false once both segments are used up.
+    // Fills one frame. Returns false once both segments are used up. The decoder writes into its
+    // own 20 ms buffer (its minimum output buffer), which frames of any length are copied from.
     bool read(int16_t* dst, size_t frame_samples) {
         if (this->seg_ >= 2) {
             return false;
@@ -82,38 +84,56 @@ public:
                 }
                 this->open(this->seg_ + 1);
             }
-            size_t want = frame_samples - filled;
-            if (want > this->seg_left_) {
-                want = this->seg_left_;
-            }
-            size_t consumed = 0;
-            size_t got = 0;
-            micro_opus::OggOpusResult r = this->dec_->decode(
-                this->in_, this->in_left_, reinterpret_cast<uint8_t*>(dst + filled * ch_),
-                want * ch_ * sizeof(int16_t), consumed, got);
-            this->in_ += consumed;
-            this->in_left_ -= consumed;
-            filled += got;
-            this->seg_left_ -= got;
-            if (r != micro_opus::OGG_OPUS_OK || (got == 0 && consumed == 0 && this->in_left_ == 0 &&
-                                                 this->dec_->get_pending_samples() == 0)) {
+            if (this->buf_pos_ == this->buf_len_ && !this->refill()) {
                 // Clip ran out early: treat the rest of the segment as silence
                 memset(dst + filled * ch_, 0, (frame_samples - filled) * ch_ * sizeof(int16_t));
                 this->seg_left_ = (this->seg_left_ > frame_samples - filled)
                                       ? this->seg_left_ - (frame_samples - filled)
                                       : 0;
-                filled = frame_samples;
+                break;
             }
+            size_t take = frame_samples - filled;
+            take = (take < this->seg_left_) ? take : this->seg_left_;
+            take =
+                (take < this->buf_len_ - this->buf_pos_) ? take : this->buf_len_ - this->buf_pos_;
+            memcpy(dst + filled * ch_, this->buf_.data() + this->buf_pos_ * ch_,
+                   take * ch_ * sizeof(int16_t));
+            this->buf_pos_ += take;
+            filled += take;
+            this->seg_left_ -= take;
         }
         probe_stack_install(this->restore_);
         return true;
     }
 
 private:
+    // Decodes the next piece of the clip into buf_. False once the clip is used up or fails.
+    bool refill() {
+        this->buf_pos_ = 0;
+        this->buf_len_ = 0;
+        while (this->buf_len_ == 0) {
+            size_t consumed = 0;
+            size_t got = 0;
+            const micro_opus::OggOpusResult r = this->dec_->decode(
+                this->in_, this->in_left_, reinterpret_cast<uint8_t*>(this->buf_.data()),
+                this->buf_.size() * sizeof(int16_t), consumed, got);
+            this->in_ += consumed;
+            this->in_left_ -= consumed;
+            this->buf_len_ = got;
+            if (r != micro_opus::OGG_OPUS_OK ||
+                (got == 0 && consumed == 0 && this->dec_->get_pending_samples() == 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void open(int seg) {
         delete this->dec_;
         this->seg_ = seg;
         this->seg_left_ = seg_samples_[seg];
+        this->buf_pos_ = 0;
+        this->buf_len_ = 0;
         this->dec_ = new micro_opus::OggOpusDecoder(false, fs_, ch_);
         if (seg == 0) {
             this->in_ = test_opus_speech_data;
@@ -134,6 +154,9 @@ private:
     micro_opus::OggOpusDecoder* dec_ = nullptr;
     const uint8_t* in_ = nullptr;
     size_t in_left_ = 0;
+    std::vector<int16_t> buf_;  // 20 ms of decoded PCM (frames buf_pos_ to buf_len_ unread)
+    size_t buf_pos_ = 0;
+    size_t buf_len_ = 0;
 };
 
 // ----------------------------------------------------------------------------
@@ -379,8 +402,8 @@ void run_encode(const Case& c, const probe_stack_t* ps, const probe_stack_t* aux
 bool wrap_decode(micro_opus::OpusPacketDecoder* dec, const uint8_t* data, size_t len,
                  size_t plc_samples, size_t out_bytes, Scratch* s, Run& run) {
     WrapCtx w = {dec, data, len, reinterpret_cast<uint8_t*>(s->out), out_bytes, plc_samples, 0, 0};
-    // Each call passes the same packet until its output is done (decode() ignores it once only
-    // output is left); concealment's pending output needs no input (data is nullptr)
+    // Each call passes the same packet until it is consumed (nothing is pending after that);
+    // concealment's pending output needs no input (decode() ignores it)
     do {
         int ret = 0;
         if (!run.call(wrap_fn, &w, &ret)) {
@@ -775,9 +798,10 @@ void build_cases(const char* profile, std::vector<Case>& out) {
         }
     }
     if (strcmp(profile, "wrapper") == 0) {
-        // OpusPacketDecoder with 10 and 20 ms output buffers (partial path for longer packets)
-        // and a 120 ms one (the whole-packet fast path, unless PROBE_GSS is below its size)
-        for (uint16_t buf : {uint16_t{100}, uint16_t{200}, uint16_t{1200}}) {
+        // OpusPacketDecoder with a 20 ms output buffer, its minimum (the partial path for longer
+        // packets), and a 120 ms one (the whole-packet fast path, unless PROBE_GSS is below its
+        // size)
+        for (uint16_t buf : {uint16_t{200}, uint16_t{1200}}) {
             for (const StreamRecipe& sr : STREAMS) {
                 for (uint8_t ch = 1; ch <= 2; ++ch) {
                     for (uint16_t fr : ALL_FRAMES) {

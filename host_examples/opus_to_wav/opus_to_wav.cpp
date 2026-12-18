@@ -27,8 +27,9 @@
 #include <iostream>
 #include <vector>
 
-// Default output buffer: 20 ms of 48 kHz stereo
-static const size_t DEFAULT_PCM_SAMPLES = static_cast<size_t>(960) * 2;
+// Output buffer until the OpusHead gives the format: 20 ms of 48 kHz stereo, which any header call
+// takes. Then it holds 120 ms, the longest packet, unless --output-frames sets it.
+static const size_t HEADER_PCM_SAMPLES = static_cast<size_t>(960) * 2;
 static const size_t DEFAULT_CHUNK_SIZE = 4096;
 
 static void print_usage(const char* program_name) {
@@ -37,7 +38,8 @@ static void print_usage(const char* program_name) {
     std::cerr << "\nConverts an Ogg Opus file to WAV format.\n";
     std::cerr << "\n  --output-frames <n>    Give decode() an output buffer of exactly n frames\n";
     std::cerr << "                         (at least 20 ms at the stream's rate, at most 65536),\n";
-    std::cerr << "                         so longer packets are output across several calls.\n";
+    std::cerr << "                         so longer packets are output across several calls\n";
+    std::cerr << "                         (default: 120 ms, any packet).\n";
     std::cerr << "  --chunk-size <bytes>   Bytes of input read and fed per round (default "
               << DEFAULT_CHUNK_SIZE << ").\n";
 }
@@ -62,7 +64,7 @@ int main(int argc, char* argv[]) {
     try {
         const char* input_file = nullptr;
         const char* output_file = nullptr;
-        size_t output_frames = 0;  // 0 = 20 ms (120 ms for more than two channels)
+        size_t output_frames = 0;  // 0 = 120 ms, any packet
         size_t chunk_size = DEFAULT_CHUNK_SIZE;
 
         for (int i = 1; i < argc; ++i) {
@@ -116,8 +118,7 @@ int main(int argc, char* argv[]) {
         std::vector<uint8_t> input_buffer(chunk_size);
 
         // Output PCM buffer - resized once the format is known: to --output-frames, or to 120 ms
-        // for a multistream stream of more than two channels, which decodes whole packets
-        std::vector<int16_t> pcm_buffer(DEFAULT_PCM_SAMPLES);
+        std::vector<int16_t> pcm_buffer(HEADER_PCM_SAMPLES);
 
         WavWriter* wav_writer = nullptr;
         bool decoder_initialized = false;
@@ -183,8 +184,9 @@ int main(int argc, char* argv[]) {
                         pcm_buffer.assign(output_frames * channels, 0);
                         std::cout << "  Output buffer: " << output_frames << " frames ("
                                   << pcm_buffer.size() * sizeof(int16_t) << " bytes)\n";
-                    } else if (channels > 2) {
-                        // 120 ms, the longest packet
+                    } else {
+                        // 120 ms, the longest packet: multistream streams (mapping family 1,
+                        // mono and stereo ones included) decode whole packets
                         constexpr size_t MAX_PACKET_MS = 120;
                         constexpr size_t MS_PER_SECOND = 1000;
                         pcm_buffer.assign(static_cast<size_t>(sample_rate) * MAX_PACKET_MS /
