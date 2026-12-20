@@ -259,7 +259,8 @@ Other components built from libopus, such as Espressif's `esp_audio_codec`, expo
 
 - The public API (`patches/opus_symbol_prefix.h`) comes in through the staged `opus_types.h`, so code that includes `opus.h` (or any other libopus header) calls `opus_encode()`, `opus_decode()` and the rest by their documented names and needs no change.
 - Internal names (`patches/opus_symbol_prefix_internal.h`) are renamed only inside the library and never reach your code.
-- Code that declares a libopus function itself instead of including its header has to include `opus_symbol_prefix.h` first. Anything that names a libopus symbol outside C, such as `-Wl,--wrap=opus_decode` or a linker script, needs the `mopus_` name.
+- Code that declares a public libopus function itself instead of including its header has to include `opus_symbol_prefix.h` first. Anything that names a libopus symbol outside C, such as `-Wl,--wrap=opus_decode` or a linker script, needs the `mopus_` name.
+- Internal symbols, such as the pseudostack's `global_stack` and `_opus_alloc_and_register_pseudostack()`, are not part of the API, and a declaration of one outside the library no longer links. To allocate a thread's pseudostack ahead of time, call `opus_ensure_pseudostack()`.
 - The prefix covers what Kconfig and the host build can enable. libopus's `CUSTOM_MODES` and its `dnn/` features (DRED, OSCE, deep PLC) would add unprefixed names.
 
 ## Performance

@@ -11,8 +11,9 @@
  * the pseudostack probe) includes it too. Only preprocessor lines belong here.
  *
  * A new non-static function, table or global variable needs a line here; the
- * symbol_prefix tests fail without one. celt_fatal and validate_celt_decoder
- * exist only in builds with ENABLE_HARDENING or ENABLE_ASSERTIONS.
+ * symbol_prefix tests fail without one. Some names exist only in builds the
+ * tests may not cover: celt_fatal and validate_celt_decoder with
+ * ENABLE_HARDENING or ENABLE_ASSERTIONS, global_stack_top with ENABLE_VALGRIND.
  */
 #ifndef OPUS_SYMBOL_PREFIX_INTERNAL_H
 #define OPUS_SYMBOL_PREFIX_INTERNAL_H
@@ -96,6 +97,7 @@
 #define get_mono_channel mopus_get_mono_channel
 #define get_right_channel mopus_get_right_channel
 #define global_stack mopus_global_stack
+#define global_stack_top mopus_global_stack_top
 #define haar1 mopus_haar1
 #define hysteresis_decision mopus_hysteresis_decision
 #define init_caps mopus_init_caps
