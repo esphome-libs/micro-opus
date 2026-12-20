@@ -1,7 +1,7 @@
-# Fails if a C object in the library (libopus, patches/thread_local_stack.c or the Xtensa
-# additions) defines an external symbol without the mopus_ prefix (see
+# Fails if an object of the libopus build in the library (libopus, patches/thread_local_stack.c
+# or the Xtensa additions) defines an external symbol without the mopus_ prefix (see
 # patches/opus_symbol_prefix.h and patches/opus_symbol_prefix_internal.h). The C++ wrapper's
-# objects are skipped: its names are in the micro_opus namespace or start with micro_opus_.
+# objects (src/) are skipped: its names are in the micro_opus namespace or start with micro_opus_.
 #
 # Usage: cmake -DNM=<nm> -DLIBRARY=<libmicro_opus.a> -P check_symbol_prefix.cmake
 
@@ -12,19 +12,22 @@ if(NOT nm_result EQUAL 0)
     message(FATAL_ERROR "${NM} failed on ${LIBRARY}")
 endif()
 
-# Defined external symbols of the C objects ("U" is left out)
+# Defined external symbols ("U" is left out) of every object but the wrapper's. The wrapper is
+# picked out by source name, since the object suffix depends on the generator: opus.c.o with
+# Ninja or Make, opus.o with Xcode, opus.c.obj with ESP-IDF.
+set(wrapper_objects "ogg_opus_decoder|opus_packet_decoder|opus_header|test_hooks")
 string(REPLACE "\n" ";" lines "${nm_output}")
-set(in_c_object FALSE)
+set(in_opus_object FALSE)
 set(names "")
 foreach(line IN LISTS lines)
     if(line MATCHES ":$")
-        # Member header
-        if(line MATCHES "\\.c\\.o(bj)?\\)?:$")
-            set(in_c_object TRUE)
+        # Member header: "lib.a(name.o):" or "name.o:"
+        if(line MATCHES "(^|[(/])(${wrapper_objects})\\.(cpp\\.)?o(bj)?\\)?:$")
+            set(in_opus_object FALSE)
         else()
-            set(in_c_object FALSE)
+            set(in_opus_object TRUE)
         endif()
-    elseif(in_c_object AND line MATCHES " [A-TV-Z] ([^ ]+)$")
+    elseif(in_opus_object AND line MATCHES " [A-TV-Z] ([^ ]+)$")
         list(APPEND names "${CMAKE_MATCH_1}")
     endif()
 endforeach()

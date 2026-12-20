@@ -350,15 +350,21 @@ micro_opus_add_large_output_test(test_large_output_buffer_float_mono
 # Every external symbol the C objects define must carry the mopus_ prefix from
 # patches/opus_symbol_prefix.h, so the library links beside other libopus copies (Espressif's
 # esp_audio_codec has one). Fixed and floating point export different names, and the hardened
-# libraries also define celt_fatal().
+# libraries also define celt_fatal(). The check reads the libraries with nm, so it needs one:
+# MSVC toolchains have none (CMAKE_NM is empty there) and skip it.
 # ==============================================================================
 
-foreach(library micro_opus micro_opus_float micro_opus_small_stack micro_opus_float_small_stack)
-    add_test(NAME symbol_prefix_${library}
-             COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:${library}>
-                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
-    set_tests_properties(symbol_prefix_${library} PROPERTIES LABELS unit)
-endforeach()
+if(CMAKE_NM)
+    foreach(library micro_opus micro_opus_float micro_opus_small_stack
+                    micro_opus_float_small_stack)
+        add_test(NAME symbol_prefix_${library}
+                 COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:${library}>
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
+        set_tests_properties(symbol_prefix_${library} PROPERTIES LABELS unit)
+    endforeach()
+else()
+    message(STATUS "Tests: no nm found; skipping the symbol_prefix tests")
+endif()
 
 # ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
