@@ -1057,29 +1057,39 @@ void test_corrupt_packet() {
         return;
     }
     const size_t frame_bytes = static_cast<size_t>(FRAME_SAMPLES) * CHANNELS * sizeof(int16_t);
-    // Code 3 with a frame count of 0
-    const std::vector<uint8_t> corrupt = {0xFB, 0x00, 0x00};
+    const uint8_t config = static_cast<uint8_t>(frames[0][0] & 0xFC);
+    const std::vector<std::vector<uint8_t>> corrupt_packets = {
+        // Code 3 with a frame count of 0
+        {0xFB, 0x00, 0x00},
+        // A valid frame count (two 20 ms frames) with invalid frame lengths: code 1 (two equal
+        // frames) with an odd payload, and code 2 with a first frame longer than the packet.
+        // With a 20 ms buffer, the packet parse that rejects them runs only at the first unit.
+        {static_cast<uint8_t>(config | 0x01), 0x00, 0x00, 0x00},
+        {static_cast<uint8_t>(config | 0x02), 0x05, 0x00},
+    };
 
     const size_t sizes[] = {frame_bytes * 6, frame_bytes};
-    for (size_t buffer_bytes : sizes) {
-        micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
-        std::vector<uint8_t> out(buffer_bytes);
-        size_t written = 99;
-        size_t packet_consumed = 0;
-        auto result = decoder.decode(corrupt.data(), corrupt.size(), out.data(), out.size(),
-                                     written, packet_consumed);
-        check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_DECODE_FAILED,
-              "corrupt packet => DECODE_FAILED");
-        check(packet_consumed == corrupt.size(), "a dropped packet is consumed");
-        check(written == 0, "failed decode clears bytes_written");
-        check(decoder.get_pending_bytes() == 0, "failed decode leaves nothing pending");
+    for (const std::vector<uint8_t>& corrupt : corrupt_packets) {
+        for (size_t buffer_bytes : sizes) {
+            micro_opus::OpusPacketDecoder decoder(SAMPLE_RATE, CHANNELS);
+            std::vector<uint8_t> out(buffer_bytes);
+            size_t written = 99;
+            size_t packet_consumed = 0;
+            auto result = decoder.decode(corrupt.data(), corrupt.size(), out.data(), out.size(),
+                                         written, packet_consumed);
+            check(result == micro_opus::OPUS_PACKET_DECODER_ERROR_DECODE_FAILED,
+                  "corrupt packet => DECODE_FAILED");
+            check(packet_consumed == corrupt.size(), "a dropped packet is consumed");
+            check(written == 0, "failed decode clears bytes_written");
+            check(decoder.get_pending_bytes() == 0, "failed decode leaves nothing pending");
 
-        // The decoder still takes the next good packet.
-        result = decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(), written,
-                                packet_consumed);
-        check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
-              "decoder recovers after a corrupt packet");
-        check(written > 0, "recovery decode outputs audio");
+            // The decoder still takes the next good packet.
+            result = decoder.decode(frames[0].data(), frames[0].size(), out.data(), out.size(),
+                                    written, packet_consumed);
+            check(result == micro_opus::OPUS_PACKET_DECODER_SUCCESS,
+                  "decoder recovers after a corrupt packet");
+            check(written > 0, "recovery decode outputs audio");
+        }
     }
 }
 

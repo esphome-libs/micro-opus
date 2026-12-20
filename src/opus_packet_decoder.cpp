@@ -25,6 +25,16 @@
 #include <algorithm>
 #include <climits>
 
+// Keeps a helper's stack frame out of its caller's, so locals it needs only briefly aren't on the
+// stack for the rest of the caller (the decode that follows)
+#if defined(__GNUC__)
+#define MICRO_OPUS_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define MICRO_OPUS_NOINLINE __declspec(noinline)
+#else
+#define MICRO_OPUS_NOINLINE
+#endif
+
 namespace micro_opus {
 
 namespace {
@@ -36,6 +46,29 @@ constexpr int MAX_FRAMES_PER_PACKET = 48;
 // 2.5 ms (400 per second), the shortest Opus frame.
 constexpr uint32_t PLC_UNITS_PER_SECOND = 50U;
 constexpr uint32_t OPUS_QUANTA_PER_SECOND = 400U;
+
+// Parse a packet (opus_packet_parse(), so a malformed one is rejected) and find one of its frames.
+// Returns the frame count, or a libopus error for a malformed packet; frame and frame_len are set
+// only when index < the count. Not inlined: the 48 frame sizes the parse needs are on the stack
+// only for this call, not in emit()'s frame while libopus decodes.
+MICRO_OPUS_NOINLINE int parse_packet_frame(const uint8_t* packet, size_t packet_len, int index,
+                                           unsigned char& toc, const unsigned char*& frame,
+                                           opus_int32& frame_len) {
+    opus_int16 frame_sizes[MAX_FRAMES_PER_PACKET];
+    int payload_offset = 0;
+    // No frame pointers: the frames follow one another from payload_offset
+    const int count = opus_packet_parse(packet, static_cast<opus_int32>(packet_len), &toc, nullptr,
+                                        frame_sizes, &payload_offset);
+    if (count > index && index >= 0) {
+        size_t offset = static_cast<size_t>(payload_offset);
+        for (int i = 0; i < index; ++i) {
+            offset += static_cast<size_t>(frame_sizes[i]);
+        }
+        frame = packet + offset;
+        frame_len = frame_sizes[index];
+    }
+    return count;
+}
 
 }  // namespace
 
@@ -202,17 +235,17 @@ OpusPacketResult OpusPacketDecoder::decode(const uint8_t* input, size_t input_le
         bytes_consumed = input_len;  // A malformed packet is dropped
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
-    const unsigned char* frames[MAX_FRAMES_PER_PACKET];
-    opus_int16 frame_sizes[MAX_FRAMES_PER_PACKET];
-    unsigned char toc = 0;
-    int count = opus_packet_parse(input, static_cast<opus_int32>(input_len), &toc, frames,
-                                  frame_sizes, nullptr);
+    // The split needs only the frame count and the TOC, so the packet isn't parsed here (a parse
+    // keeps 48 frame sizes on the stack). A packet whose frame lengths are malformed is rejected
+    // by the first unit's parse (parse_packet_frame()), before anything is decoded or written:
+    // emit() then drops it with DECODE_FAILED, as a parse here would.
+    const int count = opus_packet_get_nb_frames(input, static_cast<opus_int32>(input_len));
     if (count <= 0) {
         bytes_consumed = input_len;
         return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
     }
     // Every frame of a packet shares its TOC, so it splits into the same number of parts
-    const int parts = opus_decode_single_frame_parts(toc);
+    const int parts = opus_decode_single_frame_parts(input[0]);
     this->parts_per_frame_ = static_cast<uint8_t>(parts);
     this->unit_count_ = static_cast<uint16_t>(count * parts);
     this->next_unit_ = 0;
@@ -302,82 +335,66 @@ OpusPacketResult OpusPacketDecoder::emit(const uint8_t* packet, size_t packet_le
     const size_t bytes_per_frame = this->output_frame_bytes();
 
     // Whole units while the next one fits the room left. The buffer holds at least 20 ms and a
-    // unit at most that, so every call decodes at least one; a unit is never split.
+    // unit at most that, so every call decodes at least one; a unit is never split. Each unit is
+    // decoded here rather than in a helper, so the native stack under libopus holds one frame
+    // for both (decode() -> emit() -> libopus).
     while (this->next_unit_ < this->unit_count_ &&
            usable - bytes_written >= this->next_unit_bytes()) {
-        size_t samples_written = 0;
-        const OpusPacketResult result =
-            this->decode_one_unit(packet, packet_len, output + bytes_written,
-                                  (usable - bytes_written) / bytes_per_frame, samples_written);
-        if (result < 0) {
+        int16_t* dest = reinterpret_cast<int16_t*>(output + bytes_written);
+        const int dest_samples = static_cast<int>(
+            std::min((usable - bytes_written) / bytes_per_frame, static_cast<size_t>(INT_MAX)));
+
+        int decoded = 0;
+        if (this->is_plc_) {
+            const size_t unit = (this->next_unit_ + 1U == this->unit_count_)
+                                    ? this->plc_last_samples_
+                                    : this->plc_frame_samples_;
+            decoded =
+                opus_decode(this->opus_decoder_, nullptr, 0, dest,
+                            static_cast<int>(std::min(static_cast<size_t>(dest_samples), unit)), 0);
+        } else {
+            // libopus decodes a multi-frame packet as a run of single frames sharing one TOC, so
+            // decoding them one at a time with that TOC yields identical PCM.
+            const int parts = this->parts_per_frame_;
+            const int frame = this->next_unit_ / parts;
+            const int part = this->next_unit_ % parts;
+            unsigned char toc = 0;
+            const unsigned char* frame_data = nullptr;
+            opus_int32 frame_len = 0;
+            const int count =
+                parse_packet_frame(packet, packet_len, frame, toc, frame_data, frame_len);
+            if (count <= 0 || frame >= count) {
+                decoded = OPUS_INVALID_PACKET;
+            } else if (parts > 1) {
+                // A 20 ms part of a 40 or 60 ms SILK frame (opus_decode_single_frame_part.patch)
+                decoded =
+                    opus_decode_single_frame_part(this->opus_decoder_, toc, frame_data, frame_len,
+                                                  part == 0 ? 1 : 0, dest, dest_samples);
+            } else if (count == 1) {
+                // A single-frame packet: decode as is
+                decoded = opus_decode(this->opus_decoder_, packet,
+                                      static_cast<opus_int32>(packet_len), dest, dest_samples, 0);
+            } else {
+                // One frame with the packet's TOC (opus_decode_single_frame.patch); reads only
+                decoded = opus_decode_single_frame(this->opus_decoder_, toc, frame_data, frame_len,
+                                                   dest, dest_samples);
+            }
+        }
+
+        // dest always has room for the unit (checked above), so any libopus error,
+        // OPUS_BUFFER_TOO_SMALL included, is the packet's: it is dropped (OUTPUT_BUFFER_TOO_SMALL
+        // keeps a packet, so it would contradict the consumed packet)
+        if (decoded < 0) {
             bytes_written = 0;
             this->reset_unit();
-            return result;
+            return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
         }
-        bytes_written += samples_written * bytes_per_frame;
+        bytes_written += static_cast<size_t>(decoded) * bytes_per_frame;
         ++this->next_unit_;
     }
     if (this->next_unit_ >= this->unit_count_) {
         this->reset_unit();
     }
-    return OPUS_PACKET_DECODER_SUCCESS;
-}
-
-OpusPacketResult OpusPacketDecoder::decode_one_unit(const uint8_t* packet, size_t packet_len,
-                                                    uint8_t* dest, size_t dest_samples,
-                                                    size_t& samples_written) {
-    samples_written = 0;
-    if (dest_samples > static_cast<size_t>(INT_MAX)) {
-        dest_samples = static_cast<size_t>(INT_MAX);
-    }
-
-    int decoded = 0;
-    if (this->is_plc_) {
-        const size_t unit = (this->next_unit_ + 1U == this->unit_count_) ? this->plc_last_samples_
-                                                                         : this->plc_frame_samples_;
-        decoded = opus_decode(this->opus_decoder_, nullptr, 0, reinterpret_cast<int16_t*>(dest),
-                              static_cast<int>(std::min(dest_samples, unit)), 0);
-    } else {
-        // libopus decodes a multi-frame packet as a run of single frames sharing one TOC, so
-        // decoding them one at a time with that TOC yields identical PCM.
-        const unsigned char* frames[MAX_FRAMES_PER_PACKET];
-        opus_int16 frame_sizes[MAX_FRAMES_PER_PACKET];
-        unsigned char toc = 0;
-        int count = opus_packet_parse(packet, static_cast<opus_int32>(packet_len), &toc, frames,
-                                      frame_sizes, nullptr);
-        const int parts = this->parts_per_frame_;
-        const int frame = this->next_unit_ / parts;
-        const int part = this->next_unit_ % parts;
-        if (count <= 0 || frame >= count) {
-            return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
-        }
-        if (parts > 1) {
-            // A 20 ms part of a 40 or 60 ms SILK frame (opus_decode_single_frame_part.patch)
-            decoded = opus_decode_single_frame_part(
-                this->opus_decoder_, toc, frames[frame],
-                static_cast<opus_int32>(frame_sizes[frame]), part == 0 ? 1 : 0,
-                reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples));
-        } else if (count == 1) {
-            // A single-frame packet: decode as is
-            decoded =
-                opus_decode(this->opus_decoder_, packet, static_cast<opus_int32>(packet_len),
-                            reinterpret_cast<int16_t*>(dest), static_cast<int>(dest_samples), 0);
-        } else {
-            // One frame with the packet's TOC (opus_decode_single_frame.patch); reads only
-            decoded = opus_decode_single_frame(this->opus_decoder_, toc, frames[frame],
-                                               static_cast<opus_int32>(frame_sizes[frame]),
-                                               reinterpret_cast<int16_t*>(dest),
-                                               static_cast<int>(dest_samples));
-        }
-    }
-
-    // dest always has room for the unit (emit() checks), so any libopus error,
-    // OPUS_BUFFER_TOO_SMALL included, is the packet's: it is dropped (OUTPUT_BUFFER_TOO_SMALL keeps
-    // a packet, so it would contradict the consumed packet)
-    if (decoded < 0) {
-        return OPUS_PACKET_DECODER_ERROR_DECODE_FAILED;
-    }
-    samples_written = static_cast<size_t>(decoded);
     return OPUS_PACKET_DECODER_SUCCESS;
 }
 

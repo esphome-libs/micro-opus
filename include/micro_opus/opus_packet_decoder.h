@@ -465,10 +465,6 @@ private:
     OpusPacketResult emit_packet(const uint8_t* packet, size_t packet_len, uint8_t* output,
                                  size_t usable, size_t& bytes_written, size_t& bytes_consumed);
 
-    /// @brief Decode one unit of the packet in flight into dest
-    OpusPacketResult decode_one_unit(const uint8_t* packet, size_t packet_len, uint8_t* dest,
-                                     size_t dest_samples, size_t& samples_written);
-
     /// @brief Drop the packet in flight or the concealment left, keeping the decoder state
     void reset_unit();
 
