@@ -345,6 +345,22 @@ micro_opus_add_large_output_test(test_large_output_buffer_float_mono
     micro_opus_float_mono_stack 24576 MONO_OUTPUT_ONLY)
 
 # ==============================================================================
+# Symbol prefix
+#
+# Every external symbol the C objects define must carry the mopus_ prefix from
+# patches/opus_symbol_prefix.h, so the library links beside other libopus copies (Espressif's
+# esp_audio_codec has one). Fixed and floating point export different names, and the hardened
+# libraries also define celt_fatal().
+# ==============================================================================
+
+foreach(library micro_opus micro_opus_float micro_opus_small_stack micro_opus_float_small_stack)
+    add_test(NAME symbol_prefix_${library}
+             COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:${library}>
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
+    set_tests_properties(symbol_prefix_${library} PROPERTIES LABELS unit)
+endforeach()
+
+# ==============================================================================
 # Conformance tests - opus_compare validation of our patched libopus
 #
 # These use shell drivers, so they are gated to non-Windows hosts. The unit tests above run

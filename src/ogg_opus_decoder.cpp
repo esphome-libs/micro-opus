@@ -20,7 +20,7 @@
 
 #include "decoder_memory.h"
 #include "micro_opus/opus_packet_decoder.h"
-#include "opus.h"
+#include "opus.h"  // IWYU pragma: keep (its calls are renamed by opus_symbol_prefix.h)
 #include "opus_header.h"
 #include "opus_multistream.h"
 #include "pseudostack_limits.h"

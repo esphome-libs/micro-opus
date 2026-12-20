@@ -1,0 +1,120 @@
+/* Renames libopus's public API to mopus_*: every function the libopus headers in
+ * include/ declare (opus.h, opus_multistream.h, opus_projection.h, opus_custom.h,
+ * with micro-opus's additions to opus.h).
+ *
+ * Other components built from libopus (Espressif's esp_audio_codec, for one)
+ * export the same names, and a firmware holding both would not link. The
+ * renames happen in the preprocessor, so sources keep upstream's names; map
+ * files and backtraces show the prefixed ones.
+ *
+ * Staging copies this file to the staged include/ directory, and the staged
+ * opus_types.h (opus_symbol_prefix.patch) includes it, so code that includes a
+ * libopus header calls the prefixed names without changes. Only the public API is
+ * here, so the library's internal names (opus_symbol_prefix_internal.h) never
+ * reach a consumer's code. Only preprocessor lines belong here: C and C++ both
+ * include it.
+ *
+ * A function added to a public header needs a line here; the symbol_prefix tests
+ * fail without one.
+ */
+#ifndef OPUS_SYMBOL_PREFIX_H
+#define OPUS_SYMBOL_PREFIX_H
+
+/* clang-format off */
+#define opus_custom_decoder_ctl mopus_opus_custom_decoder_ctl
+#define opus_custom_encoder_ctl mopus_opus_custom_encoder_ctl
+#define opus_custom_mode_create mopus_opus_custom_mode_create
+#define opus_decode mopus_opus_decode
+#define opus_decode24 mopus_opus_decode24
+#define opus_decode_float mopus_opus_decode_float
+#define opus_decode_single_frame mopus_opus_decode_single_frame
+#define opus_decode_single_frame_part mopus_opus_decode_single_frame_part
+#define opus_decode_single_frame_parts mopus_opus_decode_single_frame_parts
+#define opus_decoder_create mopus_opus_decoder_create
+#define opus_decoder_ctl mopus_opus_decoder_ctl
+#define opus_decoder_destroy mopus_opus_decoder_destroy
+#define opus_decoder_dred_decode mopus_opus_decoder_dred_decode
+#define opus_decoder_dred_decode24 mopus_opus_decoder_dred_decode24
+#define opus_decoder_dred_decode_float mopus_opus_decoder_dred_decode_float
+#define opus_decoder_get_nb_samples mopus_opus_decoder_get_nb_samples
+#define opus_decoder_get_size mopus_opus_decoder_get_size
+#define opus_decoder_init mopus_opus_decoder_init
+#define opus_dred_alloc mopus_opus_dred_alloc
+#define opus_dred_decoder_create mopus_opus_dred_decoder_create
+#define opus_dred_decoder_ctl mopus_opus_dred_decoder_ctl
+#define opus_dred_decoder_destroy mopus_opus_dred_decoder_destroy
+#define opus_dred_decoder_get_size mopus_opus_dred_decoder_get_size
+#define opus_dred_decoder_init mopus_opus_dred_decoder_init
+#define opus_dred_free mopus_opus_dred_free
+#define opus_dred_get_size mopus_opus_dred_get_size
+#define opus_dred_parse mopus_opus_dred_parse
+#define opus_dred_process mopus_opus_dred_process
+#define opus_encode mopus_opus_encode
+#define opus_encode24 mopus_opus_encode24
+#define opus_encode_float mopus_opus_encode_float
+#define opus_encoder_create mopus_opus_encoder_create
+#define opus_encoder_ctl mopus_opus_encoder_ctl
+#define opus_encoder_destroy mopus_opus_encoder_destroy
+#define opus_encoder_get_size mopus_opus_encoder_get_size
+#define opus_encoder_init mopus_opus_encoder_init
+#define opus_ensure_pseudostack mopus_opus_ensure_pseudostack
+#define opus_get_version_string mopus_opus_get_version_string
+#define opus_multistream_decode mopus_opus_multistream_decode
+#define opus_multistream_decode24 mopus_opus_multistream_decode24
+#define opus_multistream_decode_float mopus_opus_multistream_decode_float
+#define opus_multistream_decoder_create mopus_opus_multistream_decoder_create
+#define opus_multistream_decoder_ctl mopus_opus_multistream_decoder_ctl
+#define opus_multistream_decoder_destroy mopus_opus_multistream_decoder_destroy
+#define opus_multistream_decoder_get_size mopus_opus_multistream_decoder_get_size
+#define opus_multistream_decoder_init mopus_opus_multistream_decoder_init
+#define opus_multistream_encode mopus_opus_multistream_encode
+#define opus_multistream_encode24 mopus_opus_multistream_encode24
+#define opus_multistream_encode_float mopus_opus_multistream_encode_float
+#define opus_multistream_encoder_create mopus_opus_multistream_encoder_create
+#define opus_multistream_encoder_ctl mopus_opus_multistream_encoder_ctl
+#define opus_multistream_encoder_destroy mopus_opus_multistream_encoder_destroy
+#define opus_multistream_encoder_get_size mopus_opus_multistream_encoder_get_size
+#define opus_multistream_encoder_init mopus_opus_multistream_encoder_init
+#define opus_multistream_packet_pad mopus_opus_multistream_packet_pad
+#define opus_multistream_packet_unpad mopus_opus_multistream_packet_unpad
+#define opus_multistream_surround_encoder_create mopus_opus_multistream_surround_encoder_create
+#define opus_multistream_surround_encoder_get_size mopus_opus_multistream_surround_encoder_get_size
+#define opus_multistream_surround_encoder_init mopus_opus_multistream_surround_encoder_init
+#define opus_packet_get_bandwidth mopus_opus_packet_get_bandwidth
+#define opus_packet_get_nb_channels mopus_opus_packet_get_nb_channels
+#define opus_packet_get_nb_frames mopus_opus_packet_get_nb_frames
+#define opus_packet_get_nb_samples mopus_opus_packet_get_nb_samples
+#define opus_packet_get_samples_per_frame mopus_opus_packet_get_samples_per_frame
+#define opus_packet_has_lbrr mopus_opus_packet_has_lbrr
+#define opus_packet_pad mopus_opus_packet_pad
+#define opus_packet_parse mopus_opus_packet_parse
+#define opus_packet_unpad mopus_opus_packet_unpad
+#define opus_pcm_soft_clip mopus_opus_pcm_soft_clip
+#define opus_projection_ambisonics_encoder_create mopus_opus_projection_ambisonics_encoder_create
+#define opus_projection_ambisonics_encoder_get_size mopus_opus_projection_ambisonics_encoder_get_size
+#define opus_projection_ambisonics_encoder_init mopus_opus_projection_ambisonics_encoder_init
+#define opus_projection_decode mopus_opus_projection_decode
+#define opus_projection_decode24 mopus_opus_projection_decode24
+#define opus_projection_decode_float mopus_opus_projection_decode_float
+#define opus_projection_decoder_create mopus_opus_projection_decoder_create
+#define opus_projection_decoder_ctl mopus_opus_projection_decoder_ctl
+#define opus_projection_decoder_destroy mopus_opus_projection_decoder_destroy
+#define opus_projection_decoder_get_size mopus_opus_projection_decoder_get_size
+#define opus_projection_decoder_init mopus_opus_projection_decoder_init
+#define opus_projection_encode mopus_opus_projection_encode
+#define opus_projection_encode24 mopus_opus_projection_encode24
+#define opus_projection_encode_float mopus_opus_projection_encode_float
+#define opus_projection_encoder_ctl mopus_opus_projection_encoder_ctl
+#define opus_projection_encoder_destroy mopus_opus_projection_encoder_destroy
+#define opus_repacketizer_cat mopus_opus_repacketizer_cat
+#define opus_repacketizer_create mopus_opus_repacketizer_create
+#define opus_repacketizer_destroy mopus_opus_repacketizer_destroy
+#define opus_repacketizer_get_nb_frames mopus_opus_repacketizer_get_nb_frames
+#define opus_repacketizer_get_size mopus_opus_repacketizer_get_size
+#define opus_repacketizer_init mopus_opus_repacketizer_init
+#define opus_repacketizer_out mopus_opus_repacketizer_out
+#define opus_repacketizer_out_range mopus_opus_repacketizer_out_range
+#define opus_strerror mopus_opus_strerror
+/* clang-format on */
+
+#endif /* OPUS_SYMBOL_PREFIX_H */

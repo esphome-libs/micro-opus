@@ -1,0 +1,12 @@
+--- a/include/opus_types.h
++++ b/include/opus_types.h
+@@ -33,6 +33,9 @@
+ #ifndef OPUS_TYPES_H
+ #define OPUS_TYPES_H
+
++/* micro-opus: renames every external libopus symbol (opus_symbol_prefix.h) */
++#include "opus_symbol_prefix.h"
++
+ #define opus_int         int                     /* used for counters etc; at least 16 bits */
+ #define opus_int64       long long
+ #define opus_int8        signed char

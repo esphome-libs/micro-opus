@@ -89,6 +89,8 @@ EXCLUDE_BASENAMES = [r"^test_audio_.*\.h$"]
 # the wrapper uses, but they are pulled in by "opus.h" -- libopus's documented
 # public umbrella, which every source already includes. We can't add IWYU
 # export pragmas to the vendored headers, so the umbrella is expressed here.
+# opus_symbol_prefix.h and opus_symbol_prefix_internal.h only rename libopus
+# symbols (to mopus_*); the first comes in through opus_types.h.
 IGNORE_HEADERS = [
     "sdkconfig.h",
     "stdlib.h",
@@ -96,6 +98,8 @@ IGNORE_HEADERS = [
     "_endian.h",
     "opus_defines.h",
     "opus_types.h",
+    "opus_symbol_prefix.h",
+    "opus_symbol_prefix_internal.h",
 ]
 
 # Project include roots appended to every invocation. Files without a

@@ -29,6 +29,16 @@ Memory preferences are configured via Kconfig (menuconfig).
 
 This file patches the upstream `opus/celt/stack_alloc.h` during the build process.
 
+#### opus_symbol_prefix.h and opus_symbol_prefix_internal.h
+
+Rename every external symbol of the libopus build (upstream's, the patches', `thread_local_stack.c`'s and the Xtensa additions') to `mopus_*`, so microOpus links beside other libopus copies such as Espressif's `esp_audio_codec`. The sources keep upstream's names. Staging copies both to the staged `include/`.
+
+- `opus_symbol_prefix.h` has the public API, the functions the headers in `include/` declare. `diffs/opus_symbol_prefix.patch` makes `opus_types.h` include it, so a consumer's calls are renamed too.
+- `opus_symbol_prefix_internal.h` has everything else and includes the public one. The generated `config.h` includes it, ahead of every declaration in the libopus sources; `thread_local_stack.h` and `celt/xtensa/mathops_lx7.h` include it for sources without `config.h`. It never reaches a consumer's code.
+- The few functions that floating-point builds define as macros instead (`celt_sqrt`, `frac_div32`, ...) are renamed only under `FIXED_POINT`.
+
+A new non-static function, table or global variable, from a patch or a submodule update, needs a line in one of them: the `symbol_prefix_*` tests in `tests/` list any external symbol a C object defines without the prefix.
+
 ### Thread-Safe Pseudostack (THREADSAFE_PSEUDOSTACK mode)
 
 #### thread_local_stack.h

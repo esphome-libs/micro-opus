@@ -3,6 +3,11 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
+/* Rename every external libopus symbol before a source declares any (see
+   patches/opus_symbol_prefix_internal.h, which includes the public API's
+   opus_symbol_prefix.h) */
+#include "opus_symbol_prefix_internal.h"
+
 /* Define to 1 if you have the <dlfcn.h> header file. */
 /* #undef HAVE_DLFCN_H */
 

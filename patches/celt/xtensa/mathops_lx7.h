@@ -29,6 +29,9 @@ POSSIBILITY OF SUCH DAMAGE.
 #define MATHOPS_LX7_H
 
 #include "opus_defines.h"
+/* mathops_lx7.c doesn't include config.h, so its celt_float2int16_lx7 gets its
+ * mopus_ name here */
+#include "opus_symbol_prefix_internal.h"
 
 #ifndef DISABLE_FLOAT_API
 

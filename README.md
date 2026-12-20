@@ -253,6 +253,15 @@ The default thread-safe pseudostack mode provides:
 
 See [examples/decode_benchmark](examples/decode_benchmark) for multi-threaded usage with tasks pinned to different cores.
 
+### Symbol Prefix
+
+Other components built from libopus, such as Espressif's `esp_audio_codec`, export the same names, and a firmware holding both would not link (against `esp_audio_codec` 2.7.0, about 300 symbols collide, depending on the configuration). microOpus renames every external symbol of its libopus build to `mopus_*` in the preprocessor, so it links beside them. Map files, backtraces and `nm` show the `mopus_` names.
+
+- The public API (`patches/opus_symbol_prefix.h`) comes in through the staged `opus_types.h`, so code that includes `opus.h` (or any other libopus header) calls `opus_encode()`, `opus_decode()` and the rest by their documented names and needs no change.
+- Internal names (`patches/opus_symbol_prefix_internal.h`) are renamed only inside the library and never reach your code.
+- Code that declares a libopus function itself instead of including its header has to include `opus_symbol_prefix.h` first. Anything that names a libopus symbol outside C, such as `-Wl,--wrap=opus_decode` or a linker script, needs the `mopus_` name.
+- The prefix covers what Kconfig and the host build can enable. libopus's `CUSTOM_MODES` and its `dnn/` features (DRED, OSCE, deep PLC) would add unprefixed names.
+
 ## Performance
 
 ESP32-S3 @ 240MHz, 48kHz stereo, overall CPU load (dual-core):
