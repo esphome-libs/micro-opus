@@ -93,7 +93,9 @@ cmake -DENABLE_SANITIZERS=ON .. && make
 
 1. Create `.patch` file in `patches/diffs/`
 2. Add to appropriate list in `cmake/staging.cmake` (core vs xtensa patches)
-3. Re-run cmake to trigger re-staging
+3. Add any new non-static function, table or global variable to `patches/opus_symbol_prefix_internal.h`
+   (or `patches/opus_symbol_prefix.h` if a public header declares it)
+4. Re-run cmake to trigger re-staging
 
 ### Testing changes
 
@@ -148,6 +150,16 @@ git add lib/opus
   check too, and a case to `test_scratch_alloc`, which forces the failure through every guarded
   entry point a host build compiles (not CUSTOM_MODES or DRED), fixed- and floating-point, and
   checks that alloca mode never allocates
+- **Every external libopus symbol is renamed to `mopus_*`** - so the library links beside
+  `esp_audio_codec`'s libopus. The public API is in `patches/opus_symbol_prefix.h`, which the staged
+  `opus_types.h` includes (`opus_symbol_prefix.patch`), so consumers' calls follow; everything else is
+  in `patches/opus_symbol_prefix_internal.h`, which only the generated `config.h`, `thread_local_stack.h`,
+  `xtensa/mathops_lx7.h` and tests that name internals include. Keep internal names out of the public
+  header: it reaches every consumer file that includes `opus.h`. A patch or submodule update that adds
+  a non-static function, table or global needs a line; the `symbol_prefix_*` tests name what's missing
+  in the host configurations, and CI's ESP-IDF jobs run `tests/check_symbol_prefix.cmake` on the
+  target's library (Xtensa-only names such as `celt_float2int16_lx7`). A name floating-point builds
+  define as a macro goes in the internal header's `FIXED_POINT` block
 - **Thread safety** - Default THREADSAFE_PSEUDOSTACK is safe; NONTHREADSAFE is not
 - **Xtensa optimizations** - Only for ESP32/ESP32-S3 (LX6/LX7 cores), not RISC-V chips
 - **Partial output must stay byte-identical** to whole-buffer output: run `test_min_output_buffer`,

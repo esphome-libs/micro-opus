@@ -481,6 +481,20 @@ jobs:
           # longer uses, keeping the saved entry from growing with each ESP-IDF or source change.
           ccache --evict-older-than 1d
 
+      # The host suite's symbol_prefix_* tests cover the host configurations; this covers the
+      # target's: the Xtensa additions, and Kconfig's choice of float or fixed point
+      - name: Check symbol prefix
+        shell: bash
+        env:
+          EXAMPLE: ${{ matrix.example }}
+          BUILD: ${{ matrix.build }}
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          build_dir="examples/$EXAMPLE/build/$BUILD"
+          nm_tool="$(sed -n 's/^CMAKE_NM:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+          cmake -DNM="$nm_tool" -DLIBRARY="$build_dir/esp-idf/micro-opus/libmicro-opus.a" \
+            -P tests/check_symbol_prefix.cmake
+
       - name: Save ccache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

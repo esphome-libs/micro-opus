@@ -38,6 +38,9 @@
 
 #include <stddef.h>
 
+/* Renames the functions below and the pseudostack pointers to their mopus_ names */
+#include "opus_symbol_prefix_internal.h"
+
 /* Register a pseudostack buffer for automatic cleanup when the thread exits.
  * Uses pthread TLS with a destructor callback to free the buffer.
  * Called once per thread, when the pseudostack is allocated.

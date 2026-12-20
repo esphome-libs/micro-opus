@@ -36,6 +36,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* probe_shim.c's scratch_ptr, global_stack and celt_fatal get the library's mopus_ names */
+#include "opus_symbol_prefix_internal.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

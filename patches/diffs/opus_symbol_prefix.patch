@@ -1,0 +1,11 @@
+--- a/include/opus_types.h
++++ b/include/opus_types.h
+@@ -31,4 +31,8 @@
+    @brief Opus reference implementation types
+ */
++/* micro-opus: renames the libopus API (opus_symbol_prefix.h). Outside the include
++   guard, so another libopus's opus_types.h included first can't skip it. */
++#include "opus_symbol_prefix.h"
++
+ #ifndef OPUS_TYPES_H
+ #define OPUS_TYPES_H

@@ -56,6 +56,9 @@
 #endif
 
 #if defined(NONTHREADSAFE_PSEUDOSTACK)
+// Gives the declarations below the library's mopus_ names
+#include "opus_symbol_prefix_internal.h"
+
 // libopus' one global pseudostack (celt/stack_alloc.h, defined in celt.c)
 extern "C" {
 extern char* global_stack;  // NOLINT(readability-identifier-naming): libopus' name

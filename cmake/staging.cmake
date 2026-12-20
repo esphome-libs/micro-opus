@@ -33,6 +33,16 @@ set(OPUS_CORE_PATCHES
     opus_decode_single_frame_part.patch
     # Last: it guards entry points the patches above add
     pseudostack_alloc_check.patch
+    # opus_types.h includes opus_symbol_prefix.h (copied in by opus_setup_staged_build)
+    opus_symbol_prefix.patch
+)
+
+# Rename every external libopus symbol to mopus_*: the public API (opus_symbol_prefix.h,
+# included by opus_types.h) and everything else (opus_symbol_prefix_internal.h, included by
+# config.h). Both are staged into include/.
+set(OPUS_SYMBOL_PREFIX_HEADERS
+    opus_symbol_prefix.h
+    opus_symbol_prefix_internal.h
 )
 
 # ESP32-S3 Xtensa LX7 patches (applied only for esp32s3 target)
@@ -324,6 +334,14 @@ function(opus_setup_staged_build COMPONENT_DIR APPLY_XTENSA)
     if(APPLY_XTENSA)
         opus_apply_xtensa_patches("${STAGED_DIR}")
     endif()
+
+    # The symbol prefix headers go beside opus_types.h, which includes the public one, so
+    # anything that includes a libopus header calls the prefixed API; the internal one is
+    # there for the few files outside the library that name an internal symbol themselves.
+    # configure_file re-copies them (and re-runs configure) whenever they change.
+    foreach(_header IN LISTS OPUS_SYMBOL_PREFIX_HEADERS)
+        configure_file("${OPUS_PATCHES_DIR}/${_header}" "${STAGED_DIR}/include/${_header}" COPYONLY)
+    endforeach()
 
     # Export the staged directory path
     set(OPUS_STAGED_DIR "${STAGED_DIR}" PARENT_SCOPE)
