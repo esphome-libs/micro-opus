@@ -31,6 +31,7 @@ set(OPUS_CORE_PATCHES
     opus_decode_single_frame.patch
     silk_skip_frames.patch
     opus_decode_single_frame_part.patch
+    silk_resample_in_place.patch
     # Last: it guards entry points the patches above add
     pseudostack_alloc_check.patch
     # opus_types.h includes opus_symbol_prefix.h (copied in by opus_setup_staged_build)

@@ -1,0 +1,46 @@
+--- a/silk/dec_API.c
++++ b/silk/dec_API.c
+@@ -39,6 +39,12 @@
+ #ifdef ENABLE_OSCE_BWE
+ #include "osce_features.h"
+ #endif
++#endif
++
++/* microOpus: opus_res is opus_int16 in this configuration, so the resampler can write a mono output
++   directly instead of through a temporary buffer */
++#if defined(FIXED_POINT) && !defined(ENABLE_RES24)
++#define SILK_RESAMPLE_IN_PLACE
+ #endif
+
+ /************************/
+@@ -379,8 +385,14 @@
+     *nSamplesOut = silk_DIV32( nSamplesOutDec * decControl->API_sampleRate, silk_SMULBB( channel_state[ 0 ].fs_kHz, 1000 ) );
+
+     /* Set up pointers to temp buffers */
++#ifdef SILK_RESAMPLE_IN_PLACE
++    /* With one output channel, nothing needs interleaving or converting */
++    ALLOC( samplesOut2_tmp, decControl->nChannelsAPI == 2 ? *nSamplesOut : ALLOC_NONE, opus_int16 );
++    resample_out_ptr = decControl->nChannelsAPI == 2 ? samplesOut2_tmp : samplesOut;
++#else
+     ALLOC( samplesOut2_tmp, *nSamplesOut, opus_int16 );
+     resample_out_ptr = samplesOut2_tmp;
++#endif
+
+ #ifdef ENABLE_OSCE_BWE
+     ALLOC(resamp_buffer, 3 * MAX_FRAME_LENGTH, opus_int16);
+@@ -426,11 +438,14 @@
+             for( i = 0; i < *nSamplesOut; i++ ) {
+                 samplesOut[ n + 2 * i ] = INT16TORES(resample_out_ptr[ i ]);
+             }
+-        } else {
++        }
++#ifndef SILK_RESAMPLE_IN_PLACE
++        else {
+             for( i = 0; i < *nSamplesOut; i++ ) {
+                 samplesOut[ i ] = INT16TORES(resample_out_ptr[ i ]);
+             }
+         }
++#endif
+     }
+
+ #ifdef ENABLE_OSCE_BWE
