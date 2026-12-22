@@ -63,6 +63,9 @@ function(opus_configure_esp_idf COMPONENT_LIB COMPONENT_DIR OPUS_STAGED_DIR)
         set_source_files_properties("${OPUS_STAGED_DIR}/silk/resampler_private_up2_HQ.c"
             PROPERTIES COMPILE_OPTIONS "-fsched-pressure"
         )
+
+        # Replaces memmove() in libopus: the ROM version copies one byte at a time
+        target_sources(${COMPONENT_LIB} PRIVATE "${COMPONENT_DIR}/patches/move_bytes.c")
     endif()
 
     # Configure Xtensa optimizations (controlled via Kconfig)

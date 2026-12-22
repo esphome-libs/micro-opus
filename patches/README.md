@@ -19,6 +19,12 @@ Provides PSRAM-aware memory allocation overrides for ESP-IDF builds:
 
 Memory preferences are configured via Kconfig (menuconfig).
 
+On Xtensa it also replaces `memmove()` in libopus with `opus_move_bytes()` (below), for `OPUS_MOVE()`.
+
+#### move_bytes.h, move_bytes.c
+
+`opus_move_bytes()`, a `memmove()` that copies with `memcpy()`. The ESP32 and ESP32-S3 ROM versions of `memmove()` copy one byte at a time, and libopus moves several history buffers every frame. `custom_support.h` uses it for `OPUS_MOVE()` and `diffs/silk_memmove.patch` for `silk_memmove()`, on Xtensa only: ESP-IDF gives the RISC-V chips a `memmove()` that copies words. `tests/unit/test_move_bytes.cpp` checks it against `memmove()`.
+
 #### stack_alloc.h
 
 **Direct replacement** of the original Opus `celt/stack_alloc.h` file. Implements three allocation modes selectable via Kconfig:
@@ -31,7 +37,7 @@ This file patches the upstream `opus/celt/stack_alloc.h` during the build proces
 
 #### opus_symbol_prefix.h and opus_symbol_prefix_internal.h
 
-Rename every external symbol of the libopus build (upstream's, the patches', `thread_local_stack.c`'s and the Xtensa additions') to `mopus_*`, so microOpus links beside other libopus copies such as Espressif's `esp_audio_codec`. The sources keep upstream's names. Staging copies both to the staged `include/`.
+Rename every external symbol of the libopus build (upstream's, the patches', `thread_local_stack.c`'s, `move_bytes.c`'s and the Xtensa additions') to `mopus_*`, so microOpus links beside other libopus copies such as Espressif's `esp_audio_codec`. The sources keep upstream's names. Staging copies both to the staged `include/`.
 
 - `opus_symbol_prefix.h` has the public API, the functions the headers in `include/` declare. `diffs/opus_symbol_prefix.patch` makes `opus_types.h` include it, so a consumer's calls are renamed too.
 - `opus_symbol_prefix_internal.h` has everything else and includes the public one. The generated `config.h` includes it, ahead of every declaration in the libopus sources; `thread_local_stack.h` and `celt/xtensa/mathops_lx7.h` include it for sources without `config.h`. It never reaches a consumer's code.

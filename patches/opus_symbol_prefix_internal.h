@@ -1,12 +1,12 @@
 /* Renames every other external symbol of micro-opus's libopus build to mopus_*:
  * libopus's internal functions, tables and globals, and those of
- * thread_local_stack.c and the Xtensa additions. opus_symbol_prefix.h has the
- * public API and is included first.
+ * thread_local_stack.c, move_bytes.c and the Xtensa additions.
+ * opus_symbol_prefix.h has the public API and is included first.
  *
  * Staging copies this file to the staged include/ directory. The generated
  * config.h includes it, which every libopus source includes before any
- * declaration; thread_local_stack.h and xtensa/mathops_lx7.h include it for the
- * sources that don't include config.h. Code outside the library that names an
+ * declaration; thread_local_stack.h, move_bytes.h and xtensa/mathops_lx7.h
+ * include it for the sources that don't include config.h. Code outside the library that names an
  * internal symbol itself (global_stack, scratch_ptr, celt_fatal in the tests and
  * the pseudostack probe) includes it too. Only preprocessor lines belong here.
  *
@@ -149,6 +149,7 @@
 #define opus_fft_impl mopus_opus_fft_impl
 #define opus_ifft_c mopus_opus_ifft_c
 #define opus_limit2_checkwithin1_c mopus_opus_limit2_checkwithin1_c
+#define opus_move_bytes mopus_opus_move_bytes
 #define opus_multistream_decode_native mopus_opus_multistream_decode_native
 #define opus_multistream_decoder_ctl_va_list mopus_opus_multistream_decoder_ctl_va_list
 #define opus_multistream_encode_native mopus_opus_multistream_encode_native
