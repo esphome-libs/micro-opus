@@ -239,8 +239,8 @@ menu "Opus Audio Codec"
         help
             Enable Xtensa LX6/LX7 assembly optimizations for CELT and SILK.
 
-            These optimizations use Xtensa-specific instructions (mulsh, clamps,
-            MAC unit) available on ESP32 and ESP32-S3. Enabled by default on
+            These optimizations use Xtensa-specific instructions (such as mulsh
+            and clamps) available on ESP32 and ESP32-S3. Enabled by default on
             these platforms.
 
             Disable this to use the generic C implementation, which may be useful
