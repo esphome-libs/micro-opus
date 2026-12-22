@@ -10,8 +10,11 @@ cannot:
 - `mathops_lx7.c`: `loopnez` float-to-int16 conversion (float build)
 - `silk/.../SigProc_FLP_lx7.h`: `round.s` / `float.s` SILK conversions (float build)
 - `fixed_lx7.h`: `mulsh` / `clamps` fixed-point multiplies (fixed build)
-- `pitch_lx7.h`: `dual_inner_prod` on the Xtensa MAC unit (both; the `FIXED_POINT`
-  path only in the fixed build)
+
+Decoding never calls `dual_inner_prod()`, the kernel of the fixed-point encoder's pitch
+search, so the firmware first checks it against plain C for every pointer alignment, for
+lengths 0 to 64, and for the lengths the encoder uses (`main/inner_prod_test.c`; fixed build
+only). `compare.sh` fails if any sum is wrong.
 
 There are two build variants, since the ESP32-S3 selects float or fixed at
 compile time and the two paths use different assembly:
@@ -90,6 +93,7 @@ changes, and adding the `ci-run-qemu` label to a PR runs it once on demand
 | File | Purpose |
 |---|---|
 | `main/qemu_opus_test.cpp` | Firmware: decode each embedded vector, raw PCM out UART1, markers out UART0 |
+| `main/inner_prod_test.c` | Checks the encoder's `dual_inner_prod()` against plain C |
 | `main/embed_vectors.py` | Writes `vectors_data.c` from `tests/vectors/*.bit` at configure time |
 | `main/qemu_vectors.h` | Declares the embedded-vector table |
 | `partitions.csv` | 12 MB factory app partition to hold the embedded `.bit` inputs, and the `shard` partition |

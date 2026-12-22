@@ -23,6 +23,9 @@
 # (the firmware's "vectors=N" line), so a shard that never ran is a failure.
 # Every log must carry that line, with the same count.
 #
+# The firmware also checks dual_inner_prod(), which only the encoder uses, against
+# plain C (main/inner_prod_test.c). Any wrong sum fails the run.
+#
 # Exits 77 (CTest "skip") when the firmware reported zero vectors (i.e. the
 # vectors were not fetched before building the firmware).
 #
@@ -59,6 +62,12 @@ vectors=""
 for log in "$@"; do
     if [ ! -f "$log" ]; then
         echo "QEMU log '$log' not found." >&2
+        exit 1
+    fi
+    # The firmware checks dual_inner_prod() itself (inner_prod_test.c), with or without vectors
+    if ! grep -q '^inner_prod cases=[0-9]* failures=0' "$log"; then
+        echo "FAIL: '$log' has no passing inner_prod result"
+        grep '^@@FAIL inner_prod\|^inner_prod' "$log" || true
         exit 1
     fi
     v=$(sed -n 's/^vectors=\([0-9]*\).*/\1/p' "$log" | head -1)
