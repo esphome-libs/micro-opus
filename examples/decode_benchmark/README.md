@@ -131,14 +131,18 @@ With 2 tasks (one per core), total throughput nearly doubles while wall-clock ti
 
 The plain ESP32 (LX6 cores, no fast FPU usable from Opus's tight loops, quad PSRAM) is significantly slower than the S3. The benchmark only runs a single concurrent task on this target. Concurrent decoding with the threadsafe pseudostack does not fit, so the default config uses `NONTHREADSAFE_PSEUDOSTACK` and limits the test to 1 task.
 
-Defaults: 240MHz, fixed-point, NONTHREADSAFE_PSEUDOSTACK, pseudostack in PSRAM.
+Defaults: 240MHz, fixed-point, NONTHREADSAFE_PSEUDOSTACK, pseudostack in PSRAM, flash and PSRAM at 40MHz.
 
 | Codec | Wall-clock | Per-task RTF | Avg frame |
 | ----- | ---------- | ------------ | --------- |
-| MUSIC (CELT, stereo 128kbit/s) | 22.1s | 0.736 (1.4x) | 14658 us |
-| SPEECH (SILK, mono 10kbit/s) | 2.9s | 0.095 (10.5x) | 1893 us |
+| MUSIC (CELT, stereo 128kbit/s) | 20.6s | 0.687 (1.5x) | 13690 us |
+| SPEECH (SILK, mono 10kbit/s) | 2.7s | 0.091 (11.0x) | 1776 us |
 
-CELT decoding still keeps up with real-time playback, but with very little headroom (~36% margin per stream). SILK has plenty of headroom for real-time speech use cases.
+CELT decoding keeps up with real-time playback, but takes about 70% of a core. SILK has plenty of headroom for real-time speech use cases.
+
+The memory clock matters most here: with flash and PSRAM at 80MHz (`CONFIG_ESPTOOLPY_FLASHFREQ_80M=y`; ESP-IDF allows 80MHz PSRAM only with 80MHz flash), CELT takes about 30% less time and SILK about 5% less. Results also depend on where the linker places the code: moving it by a few KB changes CELT by 10% or more, so compare builds at several placements.
+
+Fixed-point is the better choice on this chip. It takes 5-14% less time than floating-point for SILK. For CELT it is slightly faster at 40MHz, and the two are equal at 80MHz.
 
 ### Floating-point vs Fixed-point
 
@@ -187,14 +191,14 @@ The concurrent decode shows all tasks running simultaneously with correct result
 - With 4 concurrent tasks: 480KB total pseudostack memory
 - Plus 8KB FreeRTOS stack per task
 
-The plain ESP32 build does not exercise concurrent decoding. It uses `NONTHREADSAFE_PSEUDOSTACK` (a single shared 120KB pseudostack) and limits the benchmark to one task. Concurrent decoding with the threadsafe pseudostack does not fit in available memory and FPU/cache contention from a second task wipes out any throughput gain.
+The plain ESP32 build does not exercise concurrent decoding. It uses `NONTHREADSAFE_PSEUDOSTACK` (a single shared 57KB pseudostack) and limits the benchmark to one task. Concurrent decoding with the threadsafe pseudostack does not fit in available memory and FPU/cache contention from a second task wipes out any throughput gain.
 
 ## Configuration
 
 Defaults vary by target:
 
 - **ESP32-S3**: 240MHz, floating-point, THREADSAFE_PSEUDOSTACK, pseudostack in PSRAM, up to 4 concurrent tasks.
-- **Plain ESP32**: 240MHz, fixed-point, NONTHREADSAFE_PSEUDOSTACK, pseudostack in PSRAM, 1 concurrent task only. Floating-point is not enabled by default. The LX6's FPU is slower for Opus's tight loops than the optimized fixed-point paths.
+- **Plain ESP32**: 240MHz, fixed-point, NONTHREADSAFE_PSEUDOSTACK, pseudostack in PSRAM, 1 concurrent task only. Floating-point is not enabled by default: it is slower for SILK and no faster for CELT.
 
 To reduce PSRAM usage, set pseudostack to prefer internal RAM via menuconfig (better performance but uses 120KB internal RAM per thread).
 
@@ -245,7 +249,7 @@ Keep clips ~30 seconds to fit in flash.
 | Decoder state | ~80-150KB | PSRAM preferred |
 | Pseudostack | 120KB per thread | PSRAM by default |
 
-On ESP32-S3 with 4 concurrent decode tasks, expect ~480KB for pseudostacks plus decoder state. On plain ESP32 the single task uses one 120KB pseudostack.
+On ESP32-S3 with 4 concurrent decode tasks, expect ~480KB for pseudostacks plus decoder state. On plain ESP32 the single task uses one 57KB pseudostack.
 
 ## Troubleshooting
 

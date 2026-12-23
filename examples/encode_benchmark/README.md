@@ -67,49 +67,49 @@ Navigate to **Component config → Opus Audio Codec** to adjust:
 Each iteration runs through all encoder configurations for both audio types:
 
 ```text
-I (1019) ENCODE_BENCH: === ESP32-S3 Opus Encode Benchmark ===
-I (1019) ENCODE_BENCH: Audio sources:
-I (1029) ENCODE_BENCH:   SPEECH (SILK): 38196 bytes, 16 kHz, 1 channel
-I (1029) ENCODE_BENCH:   MUSIC (CELT): 497933 bytes, 48 kHz, 2 channels
-I (1039) ENCODE_BENCH: Processing: decode packet -> encode packet (timing encode only)
-I (1049) ENCODE_BENCH: Test matrix: 40 speech configs + 20 music configs = 60 total
-I (1049) ENCODE_BENCH: Free heap: 17070164 bytes
-I (1059) ENCODE_BENCH: Free PSRAM: 16774624 bytes
-I (1059) ENCODE_BENCH: Free Internal: 295540 bytes
+I (...) ENCODE_BENCH: === ESP32-S3 Opus Encode Benchmark ===
+I (...) ENCODE_BENCH: Audio sources:
+I (...) ENCODE_BENCH:   SPEECH (SILK): 38196 bytes, 16 kHz, 1 channel
+I (...) ENCODE_BENCH:   MUSIC (CELT): 497933 bytes, 48 kHz, 2 channels
+I (...) ENCODE_BENCH: Processing: decode packet -> encode packet (timing encode only)
+I (...) ENCODE_BENCH: Test matrix: 40 speech configs + 20 music configs = 60 total
+I (...) ENCODE_BENCH: Free heap: 17076804 bytes
+I (...) ENCODE_BENCH: Free PSRAM: 16774632 bytes
+I (...) ENCODE_BENCH: Free Internal: 302172 bytes
 
-I (1069) ENCODE_BENCH: ========== Iteration 1 ==========
+I (...) ENCODE_BENCH: ========== Iteration 1 ==========
 
-I (1079) ENCODE_BENCH: === SPEECH Encoding Tests (40 configurations) ===
+I (...) ENCODE_BENCH: === SPEECH Encoding Tests (40 configurations) ===
 
-I (1079) ENCODE_BENCH: --- SPEECH: VOIP, complexity=0, bitrate=10000 ---
-I (9149) ENCODE_BENCH: Frame (us): min=3370 max=4684 avg=4082.5 sd=463.9 (n=1500)
-I (9149) ENCODE_BENCH: Total: 6123 ms (30.0s audio), RTF: 0.204 (4.9x real-time)
-I (9149) ENCODE_BENCH: Encoded: 34542 bytes (9211 bps actual, target 10000 bps)
-
-...
-
-I (589889) ENCODE_BENCH: --- SPEECH: AUDIO, complexity=10, bitrate=32000 ---
-I (602159) ENCODE_BENCH: Frame (us): min=4251 max=8040 avg=6725.8 sd=594.7 (n=1500)
-I (602159) ENCODE_BENCH: Total: 10088 ms (30.0s audio), RTF: 0.336 (3.0x real-time)
-I (602159) ENCODE_BENCH: Encoded: 121566 bytes (32418 bps actual, target 32000 bps)
-
-I (602169) ENCODE_BENCH: === MUSIC Encoding Tests (20 configurations) ===
-
-I (602179) ENCODE_BENCH: --- MUSIC: AUDIO, complexity=0, bitrate=64000 ---
-I (618689) ENCODE_BENCH: Frame (us): min=5530 max=6602 avg=6330.5 sd=98.6 (n=1500)
-I (618689) ENCODE_BENCH: Total: 9495 ms (30.0s audio), RTF: 0.317 (3.2x real-time)
-I (618699) ENCODE_BENCH: Encoded: 241654 bytes (64441 bps actual, target 64000 bps)
+I (...) ENCODE_BENCH: --- SPEECH: VOIP, complexity=0, bitrate=10000 ---
+I (...) ENCODE_BENCH: Frame (us): min=2406 max=3494 avg=2996.6 sd=369.1 (n=1500)
+I (...) ENCODE_BENCH: Total: 4494 ms (30.0s audio), RTF: 0.150 (6.7x real-time)
+I (...) ENCODE_BENCH: Encoded: 34542 bytes (9211 bps actual, target 10000 bps)
 
 ...
 
-I (1041739) ENCODE_BENCH: --- MUSIC: AUDIO, complexity=10, bitrate=192000 ---
-I (1041739) ENCODE_BENCH: Frame (us): min=8468 max=16662 avg=12890.2 sd=1985.3 (n=1500)
-I (1041749) ENCODE_BENCH: Total: 19335 ms (30.0s audio), RTF: 0.645 (1.6x real-time)
-I (1041749) ENCODE_BENCH: Encoded: 721980 bytes (192528 bps actual, target 192000 bps)
+I (...) ENCODE_BENCH: --- SPEECH: AUDIO, complexity=10, bitrate=32000 ---
+I (...) ENCODE_BENCH: Frame (us): min=3171 max=6768 avg=5676.8 sd=608.1 (n=1500)
+I (...) ENCODE_BENCH: Total: 8515 ms (30.0s audio), RTF: 0.284 (3.5x real-time)
+I (...) ENCODE_BENCH: Encoded: 121566 bytes (32418 bps actual, target 32000 bps)
 
-I (1041759) ENCODE_BENCH: === Iteration 1 Summary ===
-I (1041759) ENCODE_BENCH: All encodes successful: YES
-I (1041769) ENCODE_BENCH: Free heap: 16949064 bytes
+I (...) ENCODE_BENCH: === MUSIC Encoding Tests (20 configurations) ===
+
+I (...) ENCODE_BENCH: --- MUSIC: AUDIO, complexity=0, bitrate=64000 ---
+I (...) ENCODE_BENCH: Frame (us): min=4373 max=5123 avg=4848.4 sd=84.9 (n=1500)
+I (...) ENCODE_BENCH: Total: 7272 ms (30.0s audio), RTF: 0.242 (4.1x real-time)
+I (...) ENCODE_BENCH: Encoded: 241654 bytes (64441 bps actual, target 64000 bps)
+
+...
+
+I (...) ENCODE_BENCH: --- MUSIC: AUDIO, complexity=10, bitrate=192000 ---
+I (...) ENCODE_BENCH: Frame (us): min=7249 max=15131 avg=11418.4 sd=1907.7 (n=1500)
+I (...) ENCODE_BENCH: Total: 17127 ms (30.0s audio), RTF: 0.571 (1.8x real-time)
+I (...) ENCODE_BENCH: Encoded: 721980 bytes (192528 bps actual, target 192000 bps)
+
+I (...) ENCODE_BENCH: === Iteration 1 Summary ===
+I (...) ENCODE_BENCH: All encodes successful: YES
+I (...) ENCODE_BENCH: Free heap: 17019188 bytes
 ```
 
 ### Output Fields
@@ -125,7 +125,7 @@ I (1041769) ENCODE_BENCH: Free heap: 16949064 bytes
 When encoding becomes slower than real-time (RTF > 1.0), the benchmark skips remaining configurations in that audio type since higher complexity/bitrate settings will be even slower:
 
 ```text
-W (95000) ENCODE_BENCH: RTF > 1.0, skipping remaining MUSIC tests (higher settings will be slower)
+W (...) ENCODE_BENCH: RTF > 1.0, skipping remaining MUSIC tests (higher settings will be slower)
 ```
 
 ## Benchmark Results (Fixed-Point)
@@ -140,21 +140,21 @@ Values show real-time multiplier with RTF in parentheses.
 
 | Complexity | 10 kbit/s | 16 kbit/s | 24 kbit/s | 32 kbit/s |
 | ---------- | --------- | --------- | --------- | --------- |
-| 0 | 4.9x (0.20) | 3.9x (0.26) | 3.8x (0.26) | 3.8x (0.26) |
-| 2 | 2.9x (0.34) | 2.9x (0.34) | 2.9x (0.34) | 2.9x (0.35) |
-| 5 | 2.1x (0.48) | 2.1x (0.49) | 2.1x (0.49) | 2.0x (0.49) |
-| 8 | 1.5x (0.68) | 1.5x (0.68) | 1.5x (0.68) | 1.5x (0.68) |
-| 10 | 1.5x (0.68) | 1.5x (0.68) | 1.5x (0.68) | 1.5x (0.68) |
+| 0 | 6.7x (0.15) | 5.0x (0.20) | 5.0x (0.20) | 4.9x (0.20) |
+| 2 | 3.6x (0.28) | 3.6x (0.28) | 3.6x (0.28) | 3.6x (0.28) |
+| 5 | 2.4x (0.42) | 2.4x (0.42) | 2.4x (0.42) | 2.4x (0.42) |
+| 8 | 1.6x (0.61) | 1.6x (0.61) | 1.6x (0.61) | 1.6x (0.61) |
+| 10 | 1.6x (0.61) | 1.6x (0.61) | 1.6x (0.61) | 1.6x (0.61) |
 
 #### AUDIO Mode
 
 | Complexity | 10 kbit/s | 16 kbit/s | 24 kbit/s | 32 kbit/s |
 | ---------- | --------- | --------- | --------- | --------- |
-| 0 | 5.0x (0.20) | 3.9x (0.26) | **5.5x (0.18)** | **5.4x (0.18)** |
-| 2 | 3.0x (0.34) | 2.9x (0.34) | **4.6x (0.22)** | **4.6x (0.22)** |
-| 5 | 2.1x (0.48) | 2.1x (0.48) | **3.0x (0.33)** | **3.0x (0.33)** |
-| 8 | 1.5x (0.68) | 1.5x (0.67) | **3.0x (0.34)** | **3.0x (0.34)** |
-| 10 | 1.5x (0.68) | 1.5x (0.67) | **3.0x (0.34)** | **3.0x (0.34)** |
+| 0 | 6.8x (0.15) | 5.1x (0.20) | **8.0x (0.12)** | **7.8x (0.13)** |
+| 2 | 3.6x (0.28) | 3.6x (0.28) | **6.5x (0.15)** | **6.4x (0.16)** |
+| 5 | 2.4x (0.42) | 2.4x (0.42) | **3.6x (0.28)** | **3.6x (0.28)** |
+| 8 | 1.6x (0.61) | 1.6x (0.61) | **3.5x (0.28)** | **3.5x (0.28)** |
+| 10 | 1.6x (0.61) | 1.6x (0.61) | **3.5x (0.28)** | **3.5x (0.28)** |
 
 **Bold** = CELT/SILK hybrid (faster than SILK at same bitrate)
 
@@ -162,19 +162,19 @@ Values show real-time multiplier with RTF in parentheses.
 
 | Complexity | 64 kbit/s | 96 kbit/s | 128 kbit/s | 192 kbit/s |
 | ---------- | --------- | --------- | ---------- | ---------- |
-| 0 | 3.2x (0.32) | 3.0x (0.34) | 2.8x (0.35) | 2.6x (0.38) |
-| 2 | 2.6x (0.38) | 2.5x (0.41) | 2.4x (0.42) | 2.3x (0.44) |
-| 5 | 2.0x (0.51) | 1.9x (0.53) | 1.8x (0.55) | 1.8x (0.57) |
-| 8 | 1.8x (0.54) | 1.7x (0.59) | 1.6x (0.62) | 1.6x (0.65) |
-| 10 | 1.8x (0.54) | 1.7x (0.59) | 1.6x (0.62) | 1.6x (0.65) |
+| 0 | 4.1x (0.24) | 3.8x (0.26) | 3.6x (0.28) | 3.3x (0.30) |
+| 2 | 3.3x (0.30) | 3.1x (0.33) | 2.9x (0.34) | 2.8x (0.36) |
+| 5 | 2.3x (0.44) | 2.1x (0.47) | 2.1x (0.48) | 2.0x (0.50) |
+| 8 | 2.1x (0.47) | 1.9x (0.52) | 1.8x (0.55) | 1.8x (0.57) |
+| 10 | 2.1x (0.47) | 1.9x (0.52) | 1.8x (0.55) | 1.8x (0.57) |
 
 ### Key Observations
 
 | Finding | Details |
 | ------- | ------- |
 | Complexity 8 = 10 | No performance difference between complexity 8 and 10 |
-| CELT faster than SILK | At 24+ kbit/s in AUDIO mode, encoder switches to CELT (~2x faster) |
-| All configs real-time capable | Worst case 1.5x real-time (complexity 8/10 VOIP speech) |
+| CELT faster than SILK | At 24+ kbit/s in AUDIO mode, encoder switches to CELT (1.5-2x faster) |
+| All configs real-time capable | Worst case 1.6x real-time (complexity 8/10 SILK speech) |
 | Bitrate effect (SILK) | Minimal impact on encode time |
 | Bitrate effect (CELT) | Higher bitrates slightly slower (more data to process) |
 
@@ -182,9 +182,9 @@ Values show real-time multiplier with RTF in parentheses.
 
 | Codec | Best Case | Worst Case | Notes |
 | ----- | --------- | ---------- | ----- |
-| SILK (speech) | 4.9x @ c=0 | 1.5x @ c=8+ | Bitrate has little effect on speed |
-| CELT (speech) | 5.5x @ c=0 | 3.0x @ c=8+ | ~2x faster than SILK at same complexity |
-| CELT (music) | 3.2x @ c=0 | 1.6x @ c=8+ | Stereo 48kHz more demanding than mono 16kHz |
+| SILK (speech) | 6.8x @ c=0 | 1.6x @ c=8+ | Bitrate has little effect on speed |
+| CELT (speech) | 8.0x @ c=0 | 3.5x @ c=8+ | 1.5-2x faster than SILK at same complexity |
+| CELT (music) | 4.1x @ c=0 | 1.8x @ c=8+ | Stereo 48kHz more demanding than mono 16kHz |
 
 ## Benchmark Results (Floating-Point)
 
@@ -194,8 +194,8 @@ Results with `CONFIG_OPUS_FLOATING_POINT=y` for comparison. Floating-point is si
 
 | Mode | Complexity | 10 kbit/s | 16 kbit/s | Higher |
 | ---- | ---------- | --------- | --------- | ------ |
-| VOIP | 0 | 1.1x (0.87) | **0.7x (1.53)** | skipped |
-| AUDIO | 0 | 1.1x (0.87) | **0.7x (1.53)** | skipped |
+| VOIP | 0 | 1.2x (0.81) | **0.7x (1.46)** | skipped |
+| AUDIO | 0 | 1.2x (0.81) | **0.7x (1.46)** | skipped |
 
 **Bold** = Slower than real-time (RTF > 1.0). Higher complexity levels were not tested because complexity 0 already fails at 16 kbit/s.
 
@@ -203,20 +203,20 @@ Results with `CONFIG_OPUS_FLOATING_POINT=y` for comparison. Floating-point is si
 
 | Complexity | 64 kbit/s | 96 kbit/s | 128 kbit/s | 192 kbit/s |
 | ---------- | --------- | --------- | ---------- | ---------- |
-| 0 | 2.9x (0.34) | 2.7x (0.37) | 2.5x (0.40) | 2.2x (0.46) |
-| 2 | 2.5x (0.41) | 2.3x (0.44) | 2.1x (0.47) | 1.9x (0.52) |
-| 5 | 2.0x (0.49) | 1.9x (0.52) | 1.8x (0.55) | 1.7x (0.61) |
-| 8 | 1.4x (0.73) | 1.3x (0.79) | 1.2x (0.84) | 1.1x (0.91) |
-| 10 | 1.4x (0.73) | 1.3x (0.79) | 1.2x (0.84) | 1.1x (0.91) |
+| 0 | 3.8x (0.26) | 3.4x (0.29) | 3.1x (0.32) | 2.6x (0.38) |
+| 2 | 3.1x (0.32) | 2.8x (0.35) | 2.6x (0.38) | 2.3x (0.44) |
+| 5 | 2.4x (0.41) | 2.3x (0.44) | 2.1x (0.47) | 1.9x (0.52) |
+| 8 | 1.6x (0.61) | 1.5x (0.67) | 1.4x (0.71) | 1.3x (0.79) |
+| 10 | 1.6x (0.61) | 1.5x (0.67) | 1.4x (0.71) | 1.3x (0.79) |
 
 ### Fixed-Point vs Floating-Point Comparison
 
 | Codec | Fixed-Point | Floating-Point | Speedup |
 | ----- | ----------- | -------------- | ------- |
-| SILK (c=0, 10k) | 4.9x real-time | 1.1x real-time | **4x faster** |
-| SILK (c=0, 16k) | 3.9x real-time | 0.7x (fails) | **6x faster** |
-| CELT music (c=0, 64k) | 3.2x real-time | 2.9x real-time | 1.1x faster |
-| CELT music (c=8, 192k) | 1.6x real-time | 1.1x real-time | 1.5x faster |
+| SILK (c=0, 10k) | 6.7x real-time | 1.2x real-time | **5x faster** |
+| SILK (c=0, 16k) | 5.0x real-time | 0.7x (fails) | **7x faster** |
+| CELT music (c=0, 64k) | 4.1x real-time | 3.8x real-time | 1.1x faster |
+| CELT music (c=8, 192k) | 1.8x real-time | 1.3x real-time | 1.4x faster |
 
 **Recommendation**: Use fixed-point (`CONFIG_OPUS_FLOATING_POINT=n`) for encoding on ESP32-S3. SILK encoding with floating-point is not viable for real-time applications.
 
@@ -263,7 +263,7 @@ CONFIG_OPUS_FLOATING_POINT=n
 | Type | Size | Notes |
 | ---- | ---- | ----- |
 | Flash | ~640KB | 100KB code + 498KB music + 38KB speech |
-| Pseudostack | 120KB | Shared between encoder and decoder |
+| Pseudostack | 57KB (fixed-point), 120KB (floating-point) | Shared between encoder and decoder |
 
 ## Troubleshooting
 
@@ -272,7 +272,7 @@ CONFIG_OPUS_FLOATING_POINT=n
 | Watchdog timeout | Already disabled in default config |
 | Stack overflow | Increase `CONFIG_ESP_MAIN_TASK_STACK_SIZE` |
 | Allocation failures | Check PSRAM is enabled, reduce pseudostack size, or set state to prefer PSRAM |
-| All tests skip | RTF > 1.0 on first test; consider lowering complexity or switching to floating-point |
+| All tests skip | RTF > 1.0 on first test; use fixed-point or lower the complexity |
 
 ## Technical Details
 

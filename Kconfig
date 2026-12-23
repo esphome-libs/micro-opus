@@ -226,8 +226,8 @@ menu "Opus Audio Codec"
             The ESP32-S3 (Xtensa LX7) has a faster single-precision FPU and
             benefits from floating-point for CELT (music) decoding. The plain
             ESP32 (Xtensa LX6) has a slower FPU; benchmarks show fixed-point
-            is faster for both SILK and CELT on ESP32, so fixed-point is the
-            default there.
+            is faster for SILK and at least as fast for CELT on ESP32, so
+            fixed-point is the default there.
 
             Can be enabled on other platforms if they have FPU support. The user
             is responsible to set this appropriately for their specific target.
