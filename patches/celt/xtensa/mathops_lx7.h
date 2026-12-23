@@ -46,5 +46,11 @@ void celt_float2int16_lx7(const float* OPUS_RESTRICT in, short* OPUS_RESTRICT ou
 #define OVERRIDE_FLOAT2INT16 (1)
 #define celt_float2int16(in, out, cnt, arch) ((void)(arch), celt_float2int16_lx7(in, out, cnt))
 
+int opus_limit2_checkwithin1_lx7(float* samples, int cnt);
+
+#define OVERRIDE_LIMIT2_CHECKWITHIN1 (1)
+#define opus_limit2_checkwithin1(samples, cnt, arch) \
+    ((void)(arch), opus_limit2_checkwithin1_lx7(samples, cnt))
+
 #endif
 #endif

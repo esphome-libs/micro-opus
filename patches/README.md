@@ -80,7 +80,7 @@ Custom version with Xtensa LX7 optimizations for floating point operations.
 ##### celt/xtensa/ folder
 
 - `fixed_lx7.h` - Optimized fixed point multiplication macros using MULSH instruction
-- `mathops_lx7.h` - Optimized floating point operations
+- `mathops_lx7.h` - Optimized floating point operations. Includes a range check ahead of soft clipping that reports when no sample exceeds full scale, so libopus skips its own scan
 
 #### silk/ folder
 

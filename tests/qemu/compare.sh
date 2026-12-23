@@ -24,7 +24,8 @@
 # Every log must carry that line, with the same count.
 #
 # The firmware also checks dual_inner_prod(), which only the encoder uses, against
-# plain C (main/inner_prod_test.c). Any wrong sum fails the run.
+# plain C (main/inner_prod_test.c), and the range check ahead of soft clipping, whose
+# edges no vector reaches (main/limit_check_test.c). Any wrong result fails the run.
 #
 # Exits 77 (CTest "skip") when the firmware reported zero vectors (i.e. the
 # vectors were not fetched before building the firmware).
@@ -64,12 +65,14 @@ for log in "$@"; do
         echo "QEMU log '$log' not found." >&2
         exit 1
     fi
-    # The firmware checks dual_inner_prod() itself (inner_prod_test.c), with or without vectors
-    if ! grep -q '^inner_prod cases=[0-9]* failures=0' "$log"; then
-        echo "FAIL: '$log' has no passing inner_prod result"
-        grep '^@@FAIL inner_prod\|^inner_prod' "$log" || true
-        exit 1
-    fi
+    # The firmware checks these kernels itself, with or without vectors
+    for kernel in inner_prod limit_check; do
+        if ! grep -q "^$kernel cases=[0-9]* failures=0" "$log"; then
+            echo "FAIL: '$log' has no passing $kernel result"
+            grep "^@@FAIL $kernel\|^$kernel" "$log" || true
+            exit 1
+        fi
+    done
     v=$(sed -n 's/^vectors=\([0-9]*\).*/\1/p' "$log" | head -1)
     if [ "$v" = "0" ]; then
         echo "Firmware embedded no vectors (run tests/fetch_vectors.sh before building). Skipping."
