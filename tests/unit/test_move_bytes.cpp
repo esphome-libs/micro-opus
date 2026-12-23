@@ -31,10 +31,11 @@ constexpr size_t MAX_DISTANCE = 1300;
 // Moves `size` bytes from offset `from` to offset `to` with both functions in equal buffers
 bool matches_memmove(size_t from, size_t to, size_t size) {
     std::vector<unsigned char> expected(from + to + size + 2 * GUARD);
+    std::vector<unsigned char> actual(expected.size());
     for (size_t i = 0; i < expected.size(); ++i) {
         expected[i] = static_cast<unsigned char>((i * 167U) ^ (i >> 8U));
+        actual[i] = expected[i];
     }
-    std::vector<unsigned char> actual = expected;
     memmove(expected.data() + GUARD + to, expected.data() + GUARD + from, size);
     opus_move_bytes(actual.data() + GUARD + to, actual.data() + GUARD + from, size);
     return actual == expected;

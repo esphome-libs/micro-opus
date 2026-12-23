@@ -400,7 +400,7 @@ jobs:
           changed="$(git diff --name-only "${BASE_SHA}...HEAD")"
           echo "Changed files:"
           echo "${changed}"
-          if echo "${changed}" | grep -qE '^(lib/opus$|patches/|cmake/staging\.cmake$|tests/qemu/|\.github/workflows/(ci|qemu-conformance)\.yml$)'; then
+          if echo "${changed}" | grep -qE '^(lib/opus$|patches/|cmake/(staging|esp-idf)\.cmake$|tests/qemu/|\.github/workflows/(ci|qemu-conformance)\.yml$)'; then
             echo "target=true" >> "$GITHUB_OUTPUT"
           else
             echo "target=false" >> "$GITHUB_OUTPUT"
