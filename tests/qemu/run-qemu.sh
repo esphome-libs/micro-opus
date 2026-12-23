@@ -12,9 +12,9 @@
 #                          [--timeout SECONDS] [--shards N]
 #
 # --variant picks the decode path: float (the ESP32-S3 default) or fixed, which
-# layers sdkconfig.fixed.defaults. The fixed variant exercises fixed_lx7.h and the
-# FIXED_POINT path of pitch_lx7.h, which the float build never compiles. Run it
-# for both to cover both decode paths. Each variant builds in build/<variant>
+# layers sdkconfig.fixed.defaults. The fixed variant exercises fixed_lx7.h, which
+# the float build never compiles, and checks the encoder's dual_inner_prod(). Run
+# it for both to cover both decode paths. Each variant builds in build/<variant>
 # with its own sdkconfig; later runs build incrementally. To pick up a change to
 # the sdkconfig.defaults files, delete that build directory.
 #
