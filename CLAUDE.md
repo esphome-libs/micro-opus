@@ -171,6 +171,12 @@ git add lib/opus
   allocation hooks once the decoder state exists and fails if `decoder_buffer_alloc()` or the
   pseudostack allocates, including in `OggOpusDecoder`'s pre-skip, end-trim and rejected-packet
   paths. The hooks don't see plain `malloc`/`new` or stack buffers, so review for those too
+- **Plain SILK frames skip floating point** - in floating-point builds `silk_int16_output.patch` has
+  `silk_Decode()` write a frame's 16-bit samples straight to an `opus_int16` caller, which is only
+  right if nothing else changes or reads them (CELT transitions, redundancy, gain, a soft clipping
+  curve from the frame before). A patch that touches the samples after `silk_Decode()` must call
+  `silk_int16_cancel()` first or rule the case out in `silk_int16_start()`;
+  `test_silk_int16_output` compares it with the full path
 - **Only a 40/60 ms SILK frame splits below a frame** - libopus decodes it as 20 ms SILK frames,
   which `opus_decode_single_frame_part.patch` returns one per call; its CELT start/end steps
   (redundancy, transition fades) must keep upstream's order, and a frame after a non-SILK frame

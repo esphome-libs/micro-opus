@@ -33,8 +33,11 @@ set(OPUS_CORE_PATCHES
     silk_skip_frames.patch
     opus_decode_single_frame_part.patch
     silk_resample_in_place.patch
-    # Last: it guards entry points the patches above add
+    # It guards entry points the patches above add
     pseudostack_alloc_check.patch
+    # After pseudostack_alloc_check.patch, whose hunks would match the wrong functions among the
+    # lines this adds. It adds no entry points.
+    silk_int16_output.patch
     # opus_types.h includes opus_symbol_prefix.h (copied in by opus_setup_staged_build)
     opus_symbol_prefix.patch
 )
