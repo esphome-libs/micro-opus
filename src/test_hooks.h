@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Fault-injection hooks for the host unit tests, defined in src/test_hooks.cpp.
+// Fault-injection hooks and a counter for the host unit tests, defined in src/test_hooks.cpp.
 // tests/CMakeLists.txt compiles that file into its host builds and sets MICRO_OPUS_TEST_HOOKS
 // there; the ESP-IDF component and the host examples have neither, so a test linking these against
 // those builds fails to link.
@@ -29,6 +29,10 @@
 // Both counters are plain ints: set them only while no other thread is in the library (the tests
 // set them, then start or join the thread that decodes).
 extern "C" int micro_opus_fail_scratch_allocations;
+
+// How many frames, or 20 ms parts of one, a floating-point build has written straight from SILK to
+// a 16-bit caller (silk_int16_output.patch). Tests with one decoding thread read it.
+extern "C" int micro_opus_silk_int16_outputs;
 
 namespace micro_opus {
 namespace test_hooks {

@@ -92,7 +92,7 @@
      if( channel_state[ 0 ].prevSignalType == TYPE_VOICED ) {
 --- a/src/opus_decoder.c
 +++ b/src/opus_decoder.c
-@@ -284,6 +284,51 @@
+@@ -284,6 +284,58 @@
     return mode;
  }
 
@@ -116,6 +116,10 @@
 +   int silk_alone = opus_packet_get_mode(&toc) == MODE_SILK_ONLY && len > 1
 +         && st->prev_mode == MODE_SILK_ONLY && !st->prev_redundancy && st->decode_gain == 0
 +         && st->softclip_mem[0] == 0 && st->softclip_mem[1] == 0;
++#ifdef ENABLE_VALGRIND
++   /* OPUS_CHECK_ARRAY() would report the floating-point buffer, which this leaves unset */
++   silk_alone = 0;
++#endif
 +   st->DecControl.samplesOutInt16 = silk_alone ? pcm : NULL;
 +}
 +
@@ -136,6 +140,9 @@
 +static int silk_int16_finish(OpusDecoder *st)
 +{
 +   int active = SILK_INT16_ACTIVE(st);
++#ifdef MICRO_OPUS_TEST_HOOKS
++   micro_opus_silk_int16_outputs += active;
++#endif
 +   st->DecControl.samplesOutInt16 = NULL;
 +   return active;
 +}
@@ -144,7 +151,7 @@
  static int opus_decode_frame(OpusDecoder *st, const unsigned char *data,
        opus_int32 len, opus_res *pcm, int frame_size, int decode_fec ARG_QEXT(opus_extension_data *ext))
  {
-@@ -652,6 +697,9 @@
+@@ -652,6 +704,9 @@
     /* 5 ms redundant frame for SILK->CELT */
     if (redundancy && !celt_to_silk)
     {
@@ -154,7 +161,7 @@
        MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_RESET_STATE));
        MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
 
-@@ -888,7 +936,7 @@
+@@ -888,7 +943,7 @@
     if (OPUS_CHECK_ARRAY(pcm, nb_samples*st->channels))
        OPUS_PRINT_INT(nb_samples);
  #ifndef FIXED_POINT
@@ -163,7 +170,7 @@
        opus_pcm_soft_clip_impl(pcm, nb_samples, st->channels, st->softclip_mem, st->arch);
     else
        st->softclip_mem[0]=st->softclip_mem[1]=0;
-@@ -937,7 +985,21 @@
+@@ -937,7 +992,21 @@
         celt_assert(st->channels == 1 || st->channels == 2);
         ALLOC(out, frame_size*st->channels, opus_res);
 
@@ -185,7 +192,7 @@
         if (ret > 0)
         {
  # if defined(FIXED_POINT)
-@@ -998,7 +1060,7 @@
+@@ -998,7 +1067,7 @@
     if (OPUS_CHECK_ARRAY(pcm, ret*st->channels))
        OPUS_PRINT_INT(ret);
  #ifndef FIXED_POINT
@@ -194,7 +201,7 @@
        opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
     else
        st->softclip_mem[0]=st->softclip_mem[1]=0;
-@@ -1038,7 +1100,17 @@
+@@ -1038,7 +1107,17 @@
     celt_assert(st->channels == 1 || st->channels == 2);
     ALLOC(out, frame_size*st->channels, opus_res);
 
@@ -212,7 +219,7 @@
     if (ret > 0)
     {
  # if defined(FIXED_POINT)
-@@ -1299,6 +1371,9 @@
+@@ -1299,6 +1378,9 @@
        st->rangeFinal = st->part_dec.rng;
        if (redundancy && !celt_to_silk)
        {
@@ -222,7 +229,7 @@
           MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_RESET_STATE));
           MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
           celt_decode_with_ec(celt_dec, data+len, redundancy_bytes, redundant_audio, F5, NULL, 0);
-@@ -1370,7 +1445,7 @@
+@@ -1370,7 +1452,7 @@
     if (!st->part_active)
        st->last_packet_duration = st->part_count*F20;
  #ifndef FIXED_POINT
@@ -231,7 +238,7 @@
        opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
     else
        st->softclip_mem[0]=st->softclip_mem[1]=0;
-@@ -1410,8 +1485,18 @@
+@@ -1410,8 +1492,18 @@
        /* One part at most: size the scratch for 20 ms */
        frame_size = IMIN(frame_size, st->Fs/50);
        ALLOC(out, frame_size*st->channels, opus_res);

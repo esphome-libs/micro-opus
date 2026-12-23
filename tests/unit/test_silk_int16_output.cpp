@@ -24,10 +24,13 @@
 // They are decoded at every rate, to mono and stereo, with packets lost, concealed, recovered from
 // FEC or left out unnoticed, and with the output gain changing between packets.
 //
+// The library's test hook counts how often the shortcut is taken: never where the gain, the
+// clipping curve, FEC or concealment rule it out, and always on a stream that is SILK throughout.
 // Counters check that the streams contain the cases the shortcut has to stay away from. The hash
 // that each function's output ends with is for comparing two versions of the library.
 
 #include "opus.h"
+#include "test_hooks.h"
 
 #include <algorithm>
 #include <array>
@@ -88,6 +91,7 @@ struct Stream {
     std::array<int, 4> modes{};  // To pick from, for a few packets at a time
     double amplitude = 0.0;      // 1 is full scale; more is clipped before encoding
     double frequency = 0.0;      // Of the main tone; low ones stay on one side for a frame
+    bool steady = false;         // Keep the first mode, bandwidth and channels: no redundancy
     std::vector<Packet> packets = {};
 };
 
@@ -111,7 +115,7 @@ void encode(Stream& stream, uint32_t seed) {
     double gain_left = 1.0;
     double gain_right = 1.0;
     for (int p = 0; p < PACKETS; ++p) {
-        if (left-- == 0) {
+        if (stream.steady ? p == 0 : left-- == 0) {
             left = static_cast<int>(random() % 5);
             const int mode = stream.modes.at(random() % stream.modes.size());
             // One side quiet at times, so the channels don't always clip together
@@ -160,6 +164,7 @@ struct Coverage {
     int clip_continues = 0;  // The same, with a soft clipping curve left to continue
     int gain = 0;            // The same, with an output gain
     int clipped = 0;         // Packets that soft-clip
+    int shortcut = 0;        // Times the shortcut was taken
 };
 
 uint64_t hash(uint64_t h, const void* data, size_t bytes) {
@@ -243,7 +248,12 @@ private:
         const uint8_t* data = next != nullptr ? next->data() : nullptr;
         const auto len = static_cast<opus_int32>(next != nullptr ? next->size() : 0);
         const int fec = next != nullptr ? 1 : 0;
+        const int shortcuts_before = micro_opus_silk_int16_outputs;
         const int ret = opus_decode(tested_.get(), data, len, got_.data(), samples, fec);
+        if (micro_opus_silk_int16_outputs != shortcuts_before) {
+            fail(stream_.name, name(), index_, "shortcut taken for a lost packet");
+        }
+        after_silk_ = after_silk_ || fec != 0;  // Only read for steady streams, whose FEC is SILK
         const int expected =
             opus_decode_float(reference_.get(), data, len, float_.data(), samples, fec);
         finish(ret, expected, h);
@@ -264,6 +274,7 @@ private:
             const int ret = opus_decode_float(tested_.get(), packet.data(), len, float_got_.data(),
                                               max_samples(), 0);
             memory_ = {};  // opus_decode_float() clears it
+            after_silk_ = after_silk_ || packet.size() > 1;
             const auto n = static_cast<size_t>(expected) * static_cast<size_t>(channels_);
             if (ret != expected ||
                 !std::equal(float_.begin(), float_.begin() + static_cast<std::ptrdiff_t>(n),
@@ -277,15 +288,23 @@ private:
         // Soft clipping takes the output of one call at a time
         const int parts = function == FRAME_PART ? opus_decode_single_frame_parts(packet[0]) : 1;
         const int step = expected / parts;
+        // Whether the shortcut may be taken for each part, as far as the test can tell
+        const bool alone =
+            is_silk(packet[0]) && (packet[0] & 0x03U) == 0 && packet.size() > 2 && gain_ == 0;
+        int allowed = 0;
         for (int part = 0; part < parts; ++part) {
             float* pcm = float_.data() + static_cast<ptrdiff_t>(part) * step * channels_;
             if (std::any_of(pcm, pcm + static_cast<ptrdiff_t>(step) * channels_,
                             [](float x) { return std::fabs(x) > 1.0F; })) {
                 ++coverage.clipped;
             }
+            if (alone && memory_[0] == 0.0F && memory_[1] == 0.0F) {
+                ++allowed;
+            }
             opus_pcm_soft_clip(pcm, step, channels_, memory_.data());
         }
 
+        const int shortcuts_before = micro_opus_silk_int16_outputs;
         int ret = 0;
         if (function == DECODE || function == MIXED_WITH_FLOAT) {
             ret = opus_decode(tested_.get(), packet.data(), len, got_.data(), max_samples(), 0);
@@ -301,6 +320,15 @@ private:
                 ret = n < 0 ? n : ret + n;
             }
         }
+        const int shortcuts = micro_opus_silk_int16_outputs - shortcuts_before;
+        coverage.shortcut += shortcuts;
+        if (shortcuts > allowed) {
+            fail(stream_.name, name(), index_, "shortcut taken where it may change the output");
+        }
+        if (stream_.steady && after_silk_ && shortcuts != allowed) {
+            fail(stream_.name, name(), index_, "shortcut not taken");
+        }
+        after_silk_ = after_silk_ || packet.size() > 1;
         finish(ret, expected, h);
     }
 
@@ -350,6 +378,7 @@ private:
     std::array<float, 2> memory_{};  // The reference's soft clipping state
     opus_int32 gain_ = 0;
     bool previous_silk_ = false;
+    bool after_silk_ = false;  // A frame has been decoded; in a steady stream it was SILK
     size_t index_ = 0;
 };
 
@@ -360,6 +389,8 @@ int main() {
     constexpr int H = MODE_HYBRID;
     constexpr int C = MODE_CELT_ONLY;
     std::vector<Stream> streams = {
+        {"steady SILK 20 ms", 960, {S, S, S, S}, 0.5, 220.0, true},
+        {"steady SILK 60 ms", 2880, {S, S, S, S}, 0.5, 220.0, true},
         {"SILK 20 ms", 960, {S, S, S, S}, 0.5, 220.0},
         {"SILK 60 ms", 2880, {S, S, S, S}, 0.5, 220.0},
         {"SILK 120 ms", 5760, {S, S, S, S}, 2.0, 60.0},
@@ -398,11 +429,12 @@ int main() {
             }
         }
         std::printf("%s: %d SILK packets after SILK, %d of them after a clip that continues, %d "
-                    "with gain; %d packets clip; hash %016llx\n",
+                    "with gain; %d packets clip; %d times shortcut; hash %016llx\n",
                     FUNCTION_NAMES.at(function), coverage.silk, coverage.clip_continues,
-                    coverage.gain, coverage.clipped, static_cast<unsigned long long>(h));
+                    coverage.gain, coverage.clipped, coverage.shortcut,
+                    static_cast<unsigned long long>(h));
         if (coverage.silk == 0 || coverage.clip_continues == 0 || coverage.gain == 0 ||
-            coverage.clipped == 0) {
+            coverage.clipped == 0 || coverage.shortcut == 0) {
             fail("all", FUNCTION_NAMES.at(function), 0, "a case is not covered");
         }
     }
