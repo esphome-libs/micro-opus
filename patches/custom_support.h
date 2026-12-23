@@ -33,6 +33,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef __XTENSA__
+/* The ROM memmove() copies one byte at a time. silk_memmove.patch does the same for SILK. */
+#include "move_bytes.h"
+#define OVERRIDE_OPUS_MOVE
+/* As in os_support.h, the 0* term checks the types at compile time */
+#define OPUS_MOVE(dst, src, n) \
+    (opus_move_bytes((dst), (src), (n) * sizeof(*(dst)) + 0 * ((dst) - (src))))
+#endif
+
 #ifdef ESP_PLATFORM
 /* ESP-IDF build: Use PSRAM-aware allocation */
 #include "esp_heap_caps.h"

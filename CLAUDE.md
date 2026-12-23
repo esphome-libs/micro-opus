@@ -12,6 +12,7 @@ patches/                  # ESP32-specific patches applied at build time
   celt/xtensa/           # Xtensa assembly optimizations
   silk/xtensa/           # SILK Xtensa optimizations
   custom_support.h       # PSRAM-aware memory allocation
+  move_bytes.c           # memmove() replacement for Xtensa
 cmake/                   # Build system modules
   staging.cmake          # Copies opus to build/opus-staged/ and applies patches
 include/micro_opus/      # Public API headers
@@ -153,7 +154,7 @@ git add lib/opus
 - **Every external libopus symbol is renamed to `mopus_*`** - so the library links beside
   `esp_audio_codec`'s libopus. The public API is in `patches/opus_symbol_prefix.h`, which the staged
   `opus_types.h` includes (`opus_symbol_prefix.patch`), so consumers' calls follow; everything else is
-  in `patches/opus_symbol_prefix_internal.h`, which only the generated `config.h`, `thread_local_stack.h`,
+  in `patches/opus_symbol_prefix_internal.h`, which only the generated `config.h`, `thread_local_stack.h`, `move_bytes.h`,
   `xtensa/mathops_lx7.h` and tests that name internals include. Keep internal names out of the public
   header: it reaches every consumer file that includes `opus.h`. A patch or submodule update that adds
   a non-static function, table or global needs a line; the `symbol_prefix_*` tests name what's missing

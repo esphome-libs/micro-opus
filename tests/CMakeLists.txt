@@ -126,6 +126,10 @@ micro_opus_add_unit_test(test_multistream_guard) # Multistream fits the pseudost
 micro_opus_add_unit_test(test_large_output_buffer) # 120 ms packets into a whole-packet buffer
 micro_opus_add_unit_test(test_decode_single_frame) # Patched opus_decode_single_frame()
 micro_opus_add_unit_test(test_min_output_buffer)   # 20 ms output buffers: the whole contract
+# memmove() replacement. Only Xtensa builds of the library have it, so the test compiles its own copy.
+micro_opus_add_unit_test(test_move_bytes)
+target_sources(test_move_bytes PRIVATE ${MICRO_OPUS_ROOT}/patches/move_bytes.c)
+target_include_directories(test_move_bytes SYSTEM PRIVATE ${MICRO_OPUS_ROOT}/patches)
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
 # streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
 set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")

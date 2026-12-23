@@ -57,6 +57,17 @@ function(opus_configure_esp_idf COMPONENT_LIB COMPONENT_DIR OPUS_STAGED_DIR)
     # Set optimization flags
     opus_set_optimization_flags(${COMPONENT_LIB})
 
+    # At plain -O2, GCC spills registers in this loop on Xtensa. Scheduling for register pressure
+    # keeps the whole filter state in registers. The output is the same.
+    if(CONFIG_IDF_TARGET_ARCH_XTENSA)
+        set_source_files_properties("${OPUS_STAGED_DIR}/silk/resampler_private_up2_HQ.c"
+            PROPERTIES COMPILE_OPTIONS "-fsched-pressure"
+        )
+
+        # Replaces memmove() in libopus: the ROM version copies one byte at a time
+        target_sources(${COMPONENT_LIB} PRIVATE "${COMPONENT_DIR}/patches/move_bytes.c")
+    endif()
+
     # Configure Xtensa optimizations (controlled via Kconfig)
     if(CONFIG_OPUS_ENABLE_XTENSA_OPTIMIZATIONS)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE OPUS_XTENSA_LX7)

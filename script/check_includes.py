@@ -108,7 +108,8 @@ IGNORE_HEADERS = [
 # Duplicates of roots already in an entry's flags are harmless.
 # tests/support holds the shared in-memory Ogg muxing helpers; the unit tests
 # include them by bare name, and CTest adds the root only for its own targets.
-EXTRA_INCLUDE_DIRS = ["src", "include", "tests/support"]
+# patches holds move_bytes.h, which test_move_bytes.cpp includes the same way.
+EXTRA_INCLUDE_DIRS = ["src", "include", "tests/support", "patches"]
 
 # Extra compiler args appended to every invocation, e.g. ["-xc++", "-std=gnu++14"]
 # to force C++ when the compile db mixes C and C++ commands and flag
