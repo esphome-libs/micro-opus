@@ -15,7 +15,7 @@
 // Verifies opus_move_bytes(), which replaces memmove() in libopus on Xtensa (patches/move_bytes.c),
 // against memmove() for every distance and alignment around its piece sizes, moving up and down.
 
-#include "move_bytes.h"
+#include "move_bytes.h"  // IWYU pragma: keep (opus_symbol_prefix_internal.h renames its function)
 
 #include <cstddef>
 #include <cstdio>
