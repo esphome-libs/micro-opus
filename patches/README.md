@@ -81,7 +81,6 @@ Custom version with Xtensa LX7 optimizations for floating point operations.
 
 - `fixed_lx7.h` - Optimized fixed point multiplication macros using MULSH instruction
 - `mathops_lx7.h` - Optimized floating point operations
-- `pitch_lx7.h` - Optimized fixed point dual inner product
 
 #### silk/ folder
 

@@ -52,7 +52,6 @@ set(OPUS_XTENSA_PATCHES
     celt_arch.patch
     celt_celt.patch
     celt_mathops.patch
-    celt_pitch.patch
     silk_SigProc_FLP.patch
 )
 
@@ -62,7 +61,6 @@ set(OPUS_XTENSA_ADDITIONS
     celt/xtensa/fixed_lx7.h
     celt/xtensa/mathops_lx7.h
     celt/xtensa/mathops_lx7.c
-    celt/xtensa/pitch_lx7.h
     # SILK Xtensa headers (floating-point only - fixed-point now in upstream)
     silk/xtensa/SigProc_FLP_lx7.h
 )

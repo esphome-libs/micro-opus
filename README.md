@@ -287,7 +287,6 @@ ESP32 (LX6) and ESP32-S3 (LX7) use these DSP instructions for ~17-25% faster dec
 | MULSH | High 32 bits of 64-bit multiply |
 | CLAMPS | Saturate to N bits |
 | NSAU | Count leading zeros |
-| MULA.DD.* | Multiply-accumulate |
 | ROUND.S | Round float to integer |
 
 Automatically enabled for ESP32 and ESP32-S3 builds.

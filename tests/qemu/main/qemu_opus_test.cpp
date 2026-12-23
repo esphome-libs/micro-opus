@@ -17,7 +17,7 @@
  *
  * Built for esp32s3, where CONFIG_OPUS_ENABLE_XTENSA_OPTIMIZATIONS and the float
  * decode path are on by default, so it exercises the Xtensa LX7 assembly
- * (fixed_lx7.h, pitch_lx7.h MAC, mathops_lx7 float2int16, SILK float conversions)
+ * (fixed_lx7.h, mathops_lx7 float2int16, SILK float conversions)
  * that the host x86/arm suite never compiles.
  *
  * opus_compare can't run here: it inflates both signals to float and builds
@@ -32,6 +32,8 @@
  *     ===OPUS_QEMU_START===
  *     vectors=12
  *     shard=0/4
+ *     inner_prod cases=1656 failures=0
+ *     (dual_inner_prod() against plain C, see inner_prod_test.c; every shard runs it)
  *     @@VEC name=testvector01 ch=2 rate=48000
  *     @@END name=testvector01 ch=2 bytes=1234560 status=ok
  *     (each vector decoded at ch=1 and ch=2; a shard runs only its share)
@@ -60,6 +62,7 @@
 #include "esp_err.h"
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
+#include "inner_prod_test.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "qemu_vectors.h"
 
@@ -199,6 +202,10 @@ extern "C" void app_main(void) {
     // rx buffer must exceed the 128-byte HW FIFO even though we only transmit.
     ESP_ERROR_CHECK(uart_driver_install(PCM_UART, 256, PCM_TX_BUF_BYTES, 0, nullptr, 0));
     ESP_ERROR_CHECK(uart_param_config(PCM_UART, &cfg));
+
+    // The encoder's pitch search kernel, which decoding never reaches
+    inner_prod_test();
+    std::fflush(stdout);
 
     unsigned int count = 0;
     unsigned int fail = 0;
