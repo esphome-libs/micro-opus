@@ -53,6 +53,14 @@ constexpr int MODE_SILK_ONLY = 1000;
 constexpr int MODE_HYBRID = 1001;
 constexpr int MODE_CELT_ONLY = 1002;
 
+// Valgrind builds of the library never take the shortcut (silk_int16_start()). Define this for the
+// C++ sources too, not just the C ones.
+#ifdef ENABLE_VALGRIND
+constexpr bool HAS_SHORTCUT = false;
+#else
+constexpr bool HAS_SHORTCUT = true;
+#endif
+
 int g_failures = 0;
 
 void fail(const char* stream, const char* function, size_t packet, const char* what) {
@@ -298,7 +306,7 @@ private:
                             [](float x) { return std::fabs(x) > 1.0F; })) {
                 ++coverage.clipped;
             }
-            if (alone && memory_[0] == 0.0F && memory_[1] == 0.0F) {
+            if (HAS_SHORTCUT && alone && memory_[0] == 0.0F && memory_[1] == 0.0F) {
                 ++allowed;
             }
             opus_pcm_soft_clip(pcm, step, channels_, memory_.data());
@@ -434,7 +442,7 @@ int main() {
                     coverage.gain, coverage.clipped, coverage.shortcut,
                     static_cast<unsigned long long>(h));
         if (coverage.silk == 0 || coverage.clip_continues == 0 || coverage.gain == 0 ||
-            coverage.clipped == 0 || coverage.shortcut == 0) {
+            coverage.clipped == 0 || (HAS_SHORTCUT && coverage.shortcut == 0)) {
             fail("all", FUNCTION_NAMES.at(function), 0, "a case is not covered");
         }
     }
