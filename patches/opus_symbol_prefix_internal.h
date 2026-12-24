@@ -149,6 +149,7 @@
 #define opus_fft_impl mopus_opus_fft_impl
 #define opus_ifft_c mopus_opus_ifft_c
 #define opus_limit2_checkwithin1_c mopus_opus_limit2_checkwithin1_c
+#define opus_limit2_checkwithin1_lx7 mopus_opus_limit2_checkwithin1_lx7
 #define opus_move_bytes mopus_opus_move_bytes
 #define opus_multistream_decode_native mopus_opus_multistream_decode_native
 #define opus_multistream_decoder_ctl_va_list mopus_opus_multistream_decoder_ctl_va_list

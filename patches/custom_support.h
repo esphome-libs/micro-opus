@@ -119,6 +119,8 @@ static inline void* opus_alloc_scratch(size_t size) {
 extern "C" {
 #endif
 extern int micro_opus_fail_scratch_allocations;
+/* Counts the output opus_decoder.c leaves to silk_Decode() (silk_int16_output.patch) */
+extern int micro_opus_silk_int16_outputs;
 #ifdef __cplusplus
 }
 #endif

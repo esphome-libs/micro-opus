@@ -1,0 +1,259 @@
+--- a/silk/control.h
++++ b/silk/control.h
+@@ -138,6 +138,13 @@
+     /* I:   Number of samples per packet in milliseconds; 10/20/40/60                       */
+     opus_int payloadSize_ms;
+
++#ifndef FIXED_POINT
++    /* I/O: microOpus: where silk_Decode() writes its 16-bit output as is, instead of converting it into
++            samplesOut, which it then leaves alone. It moves the pointer past what it wrote. NULL:
++            samplesOut gets the output                                                       */
++    opus_int16 *samplesOutInt16;
++#endif
++
+     /* O:   Pitch lag of previous frame (0 if unvoiced), measured in samples at 48 kHz      */
+     opus_int prevPitchLag;
+
+--- a/silk/dec_API.c
++++ b/silk/dec_API.c
+@@ -47,6 +47,17 @@
+ #define SILK_RESAMPLE_IN_PLACE
+ #endif
+
++#ifndef FIXED_POINT
++/* microOpus: write one channel of interleaved stereo */
++static void silk_write_channel_int16(opus_int16 *out, const opus_int16 *in, opus_int32 n)
++{
++    opus_int32 i;
++    for( i = 0; i < n; i++ ) {
++        out[ 2 * i ] = in[ i ];
++    }
++}
++#endif
++
+ /************************/
+ /* Decoder Super Struct */
+ /************************/
+@@ -392,7 +403,12 @@
+ #else
+     ALLOC( samplesOut2_tmp, *nSamplesOut, opus_int16 );
+     resample_out_ptr = samplesOut2_tmp;
++#ifndef FIXED_POINT
++    if( decControl->samplesOutInt16 != NULL && decControl->nChannelsAPI == 1 ) {
++        resample_out_ptr = decControl->samplesOutInt16;
++    }
+ #endif
++#endif
+
+ #ifdef ENABLE_OSCE_BWE
+     ALLOC(resamp_buffer, 3 * MAX_FRAME_LENGTH, opus_int16);
+@@ -433,6 +449,14 @@
+         /* Resample decoded signal to API_sampleRate */
+         ret += silk_resampler( &channel_state[ n ].resampler_state, resample_out_ptr, &samplesOut1_tmp[ n ][ 1 ], nSamplesOutDec );
+ #endif
++#ifndef FIXED_POINT
++        if( decControl->samplesOutInt16 != NULL ) {
++            if( decControl->nChannelsAPI == 2 ) {
++                silk_write_channel_int16( decControl->samplesOutInt16 + n, resample_out_ptr, *nSamplesOut );
++            }
++            continue;
++        }
++#endif
+         /* Interleave if stereo output and stereo stream */
+         if( decControl->nChannelsAPI == 2 ) {
+             for( i = 0; i < *nSamplesOut; i++ ) {
+@@ -458,7 +482,13 @@
+             /* Resample right channel for newly collapsed stereo just in case
+                we weren't doing collapsing when switching to mono */
+             ret += silk_resampler( &channel_state[ 1 ].resampler_state, resample_out_ptr, &samplesOut1_tmp[ 0 ][ 1 ], nSamplesOutDec );
+-
++        }
++#ifndef FIXED_POINT
++        if( decControl->samplesOutInt16 != NULL ) {
++            silk_write_channel_int16( decControl->samplesOutInt16 + 1, resample_out_ptr, *nSamplesOut );
++        } else
++#endif
++        if ( stereo_to_mono ){
+             for( i = 0; i < *nSamplesOut; i++ ) {
+                 samplesOut[ 1 + 2 * i ] = INT16TORES(resample_out_ptr[ i ]);
+             }
+@@ -468,6 +498,12 @@
+             }
+         }
+     }
++
++#ifndef FIXED_POINT
++    if( decControl->samplesOutInt16 != NULL ) {
++        decControl->samplesOutInt16 += *nSamplesOut * decControl->nChannelsAPI;
++    }
++#endif
+
+     /* Export pitch lag, measured at 48 kHz sampling rate */
+     if( channel_state[ 0 ].prevSignalType == TYPE_VOICED ) {
+--- a/src/opus_decoder.c
++++ b/src/opus_decoder.c
+@@ -284,6 +284,58 @@
+    return mode;
+ }
+
++#ifndef FIXED_POINT
++/* microOpus: SILK's output is 16-bit. A frame that nothing else changes can go straight to a 16-bit
++   caller, without a trip through floating point, which would give the same samples.
++
++   Whether SILK is all there is depends on the frame before, known up front, and on the frame's
++   redundancy, coded after its SILK data. silk_int16_start() offers silk_Decode() the caller's
++   buffer if the first part allows it: no transition or fade from CELT or hybrid, no gain, and no
++   soft clipping curve to continue (the samples themselves can't exceed full scale). If the frame
++   then fades out to CELT, silk_int16_cancel() converts what SILK wrote and decoding goes on in
++   floating point. */
++
++/* Whether SILK's output has gone to the caller so far, leaving the floating-point buffer unset */
++#define SILK_INT16_ACTIVE(st) ((st)->DecControl.samplesOutInt16 != NULL)
++
++/* Before decoding one frame of len bytes, or a part of one, for a caller that wants pcm */
++static void silk_int16_start(OpusDecoder *st, unsigned char toc, opus_int32 len, opus_int16 *pcm)
++{
++   int silk_alone = opus_packet_get_mode(&toc) == MODE_SILK_ONLY && len > 1
++         && st->prev_mode == MODE_SILK_ONLY && !st->prev_redundancy && st->decode_gain == 0
++         && st->softclip_mem[0] == 0 && st->softclip_mem[1] == 0;
++#ifdef ENABLE_VALGRIND
++   /* OPUS_CHECK_ARRAY() would report the floating-point buffer, which this leaves unset */
++   silk_alone = 0;
++#endif
++   st->DecControl.samplesOutInt16 = silk_alone ? pcm : NULL;
++}
++
++/* The last n samples per channel that SILK wrote are needed in pcm after all */
++static void silk_int16_cancel(OpusDecoder *st, opus_res *pcm, int n)
++{
++   int i;
++   const opus_int16 *written;
++   if (!SILK_INT16_ACTIVE(st))
++      return;
++   written = st->DecControl.samplesOutInt16 - n*st->channels;
++   for (i=0;i<n*st->channels;i++)
++      pcm[i] = INT16TORES(written[i]);
++   st->DecControl.samplesOutInt16 = NULL;
++}
++
++/* After decoding: returns whether the caller already has the output */
++static int silk_int16_finish(OpusDecoder *st)
++{
++   int active = SILK_INT16_ACTIVE(st);
++#ifdef MICRO_OPUS_TEST_HOOKS
++   __atomic_fetch_add(&micro_opus_silk_int16_outputs, active, __ATOMIC_RELAXED);
++#endif
++   st->DecControl.samplesOutInt16 = NULL;
++   return active;
++}
++#endif
++
+ static int opus_decode_frame(OpusDecoder *st, const unsigned char *data,
+       opus_int32 len, opus_res *pcm, int frame_size, int decode_fec ARG_QEXT(opus_extension_data *ext))
+ {
+@@ -652,6 +704,9 @@
+    /* 5 ms redundant frame for SILK->CELT */
+    if (redundancy && !celt_to_silk)
+    {
++#ifndef FIXED_POINT
++      silk_int16_cancel(st, pcm, frame_size);
++#endif
+       MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_RESET_STATE));
+       MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
+
+@@ -888,7 +943,7 @@
+    if (OPUS_CHECK_ARRAY(pcm, nb_samples*st->channels))
+       OPUS_PRINT_INT(nb_samples);
+ #ifndef FIXED_POINT
+-   if (soft_clip)
++   if (soft_clip && !SILK_INT16_ACTIVE(st))
+       opus_pcm_soft_clip_impl(pcm, nb_samples, st->channels, st->softclip_mem, st->arch);
+    else
+       st->softclip_mem[0]=st->softclip_mem[1]=0;
+@@ -937,7 +992,21 @@
+        celt_assert(st->channels == 1 || st->channels == 2);
+        ALLOC(out, frame_size*st->channels, opus_res);
+
++# ifndef FIXED_POINT
++       /* Only for a code 0 packet, whose one frame is all but the TOC: soft clipping can reach back
++          into a packet's earlier frames. Not for FEC, which may conceal a few ms first: SILK
++          conceals at least 10 ms, more than pcm may have room for. */
++       if (data != NULL && len > 0 && !decode_fec && (data[0]&0x3) == 0)
++          silk_int16_start(st, data[0], len-1, pcm);
++# endif
+        ret = opus_decode_native(st, data, len, out, frame_size, decode_fec, 0, NULL, OPTIONAL_CLIP, NULL, 0);
++# ifndef FIXED_POINT
++       if (silk_int16_finish(st))
++       {
++          RESTORE_STACK;
++          return ret;
++       }
++# endif
+        if (ret > 0)
+        {
+ # if defined(FIXED_POINT)
+@@ -998,7 +1067,7 @@
+    if (OPUS_CHECK_ARRAY(pcm, ret*st->channels))
+       OPUS_PRINT_INT(ret);
+ #ifndef FIXED_POINT
+-   if (soft_clip)
++   if (soft_clip && !SILK_INT16_ACTIVE(st))
+       opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
+    else
+       st->softclip_mem[0]=st->softclip_mem[1]=0;
+@@ -1038,7 +1107,17 @@
+    celt_assert(st->channels == 1 || st->channels == 2);
+    ALLOC(out, frame_size*st->channels, opus_res);
+
++# ifndef FIXED_POINT
++   silk_int16_start(st, toc, len, pcm);
++# endif
+    ret = opus_decode_single_frame_native(st, toc, frame, len, out, frame_size, OPTIONAL_CLIP);
++# ifndef FIXED_POINT
++   if (silk_int16_finish(st))
++   {
++      RESTORE_STACK;
++      return ret;
++   }
++# endif
+    if (ret > 0)
+    {
+ # if defined(FIXED_POINT)
+@@ -1299,6 +1378,9 @@
+       st->rangeFinal = st->part_dec.rng;
+       if (redundancy && !celt_to_silk)
+       {
++#ifndef FIXED_POINT
++         silk_int16_cancel(st, pcm, F20);
++#endif
+          MUST_SUCCEED(celt_decoder_ctl(celt_dec, OPUS_RESET_STATE));
+          MUST_SUCCEED(celt_decoder_ctl(celt_dec, CELT_SET_START_BAND(0)));
+          celt_decode_with_ec(celt_dec, data+len, redundancy_bytes, redundant_audio, F5, NULL, 0);
+@@ -1370,7 +1452,7 @@
+    if (!st->part_active)
+       st->last_packet_duration = st->part_count*F20;
+ #ifndef FIXED_POINT
+-   if (soft_clip)
++   if (soft_clip && !SILK_INT16_ACTIVE(st))
+       opus_pcm_soft_clip_impl(pcm, ret, st->channels, st->softclip_mem, st->arch);
+    else
+       st->softclip_mem[0]=st->softclip_mem[1]=0;
+@@ -1410,8 +1492,18 @@
+       /* One part at most: size the scratch for 20 ms */
+       frame_size = IMIN(frame_size, st->Fs/50);
+       ALLOC(out, frame_size*st->channels, opus_res);
++#  ifndef FIXED_POINT
++      silk_int16_start(st, toc, len, pcm);
++#  endif
+       ret = opus_decode_single_frame_part_native(st, toc, frame, len, first_part, out, frame_size,
+             OPTIONAL_CLIP);
++#  ifndef FIXED_POINT
++      if (silk_int16_finish(st))
++      {
++         RESTORE_STACK;
++         return ret;
++      }
++#  endif
+       if (ret > 0)
+       {
+ #  if defined(FIXED_POINT)

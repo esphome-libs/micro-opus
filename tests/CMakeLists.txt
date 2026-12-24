@@ -229,6 +229,14 @@ micro_opus_test_warnings(test_decode_single_frame_float)
 add_test(NAME test_decode_single_frame_float COMMAND test_decode_single_frame_float)
 set_tests_properties(test_decode_single_frame_float PROPERTIES LABELS unit)
 
+# Plain SILK frames reach a 16-bit caller without a trip through floating point
+# (silk_int16_output.patch). The reference uses the float API, which the fixed-point library lacks.
+add_executable(test_silk_int16_output unit/test_silk_int16_output.cpp)
+target_link_libraries(test_silk_int16_output PRIVATE micro_opus_float test_support)
+micro_opus_test_warnings(test_silk_int16_output)
+add_test(NAME test_silk_int16_output COMMAND test_silk_int16_output)
+set_tests_properties(test_silk_int16_output PROPERTIES LABELS unit)
+
 # The float library is far above the whole-packet size, so it keeps the fast path, and its output
 # must stay what one opus_decode() per packet gives. Under alloca there is no pseudostack and
 # floating point always decodes one frame at a time, which the test then checks instead.

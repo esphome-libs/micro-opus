@@ -44,4 +44,27 @@ void celt_float2int16_lx7(const float* OPUS_RESTRICT in, short* OPUS_RESTRICT ou
                      : "f0", "memory");
 }
 
+/* mathops.c's version, declared here because mathops.h needs headers this file doesn't include */
+int opus_limit2_checkwithin1_c(float* samples, int cnt);
+
+/* Reading a float's bits as an integer */
+typedef uint32_t __attribute__((may_alias)) float_bits;
+
+/* Same result as opus_limit2_checkwithin1_c(), but returns 1 when every sample is within [-1, 1],
+ * so opus_pcm_soft_clip_impl() doesn't scan them again. The magnitudes of floats order like their
+ * bits without the sign, which the shift drops. The FPU has no min/max, the integer unit has. No
+ * sample needs a write unless one is outside [-1, 1]; NaN and infinity compare as larger, so the C
+ * version handles them. */
+int opus_limit2_checkwithin1_lx7(float* samples, int cnt) {
+    const float_bits* bits = (const float_bits*)samples;
+    const uint32_t one = UINT32_C(0x3F800000) << 1; /* 1.0f */
+    uint32_t peak = 0;
+    int i;
+    for (i = 0; i < cnt; i++) {
+        uint32_t magnitude = bits[i] << 1;
+        peak = magnitude > peak ? magnitude : peak;
+    }
+    return peak <= one ? 1 : opus_limit2_checkwithin1_c(samples, cnt);
+}
+
 #endif

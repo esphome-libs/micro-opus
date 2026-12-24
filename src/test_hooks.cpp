@@ -12,16 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Storage for the fault-injection hooks in test_hooks.h. Only the host test build compiles this
+// Storage for the hooks in test_hooks.h. Only the host test build compiles this
 // file (tests/CMakeLists.txt), together with MICRO_OPUS_TEST_HOOKS, which makes the allocators read
 // the hooks. Keeping it apart from the decoders means a test that links only libopus doesn't pull
 // in the wrappers.
 
 #include "test_hooks.h"
 
-// Read by the pseudostack allocator in patches/custom_support.h, which is C
+// Used by C: the pseudostack allocator in patches/custom_support.h and opus_decoder.c
 extern "C" {
 int micro_opus_fail_scratch_allocations = 0;
+int micro_opus_silk_int16_outputs = 0;
 }
 
 namespace micro_opus {

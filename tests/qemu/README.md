@@ -7,14 +7,17 @@ paths. This firmware is built with xtensa-gcc for `esp32s3`, with
 `CONFIG_OPUS_ENABLE_XTENSA_OPTIMIZATIONS` on, so it covers the asm the host suite
 cannot:
 
-- `mathops_lx7.c`: `loopnez` float-to-int16 conversion (float build)
+- `mathops_lx7.c`: `loopnez` float-to-int16 conversion and the range check ahead of soft
+  clipping (float build)
 - `silk/.../SigProc_FLP_lx7.h`: `round.s` / `float.s` SILK conversions (float build)
 - `fixed_lx7.h`: `mulsh` / `clamps` fixed-point multiplies (fixed build)
 
 Decoding never calls `dual_inner_prod()`, the kernel of the fixed-point encoder's pitch
 search, so the firmware first checks it against plain C for every pointer alignment, for
 lengths 0 to 64, and for the lengths the encoder uses (`main/inner_prod_test.c`; fixed build
-only). `compare.sh` fails if any sum is wrong.
+only). The vectors don't reach the edges of the range check either, so it is compared with
+libopus's C version for values around 1 and 2, infinity, and NaN at every position of short
+buffers (`main/limit_check_test.c`; float build only). `compare.sh` fails if any result is wrong.
 
 There are two build variants, since the ESP32-S3 selects float or fixed at
 compile time and the two paths use different assembly:
@@ -94,6 +97,7 @@ changes, and adding the `ci-run-qemu` label to a PR runs it once on demand
 |---|---|
 | `main/qemu_opus_test.cpp` | Firmware: decode each embedded vector, raw PCM out UART1, markers out UART0 |
 | `main/inner_prod_test.c` | Checks the encoder's `dual_inner_prod()` against plain C |
+| `main/limit_check_test.c` | Checks the range check ahead of soft clipping against plain C |
 | `main/embed_vectors.py` | Writes `vectors_data.c` from `tests/vectors/*.bit` at configure time |
 | `main/qemu_vectors.h` | Declares the embedded-vector table |
 | `partitions.csv` | 12 MB factory app partition to hold the embedded `.bit` inputs, and the `shard` partition |
