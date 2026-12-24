@@ -141,7 +141,7 @@
 +{
 +   int active = SILK_INT16_ACTIVE(st);
 +#ifdef MICRO_OPUS_TEST_HOOKS
-+   micro_opus_silk_int16_outputs += active;
++   __atomic_fetch_add(&micro_opus_silk_int16_outputs, active, __ATOMIC_RELAXED);
 +#endif
 +   st->DecControl.samplesOutInt16 = NULL;
 +   return active;

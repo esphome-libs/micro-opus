@@ -26,12 +26,13 @@
 // A pseudostack is allocated once per thread (once per process when not threadsafe) and then kept,
 // so only the first libopus call that needs one reaches this. C linkage: the C allocator reads it.
 //
-// Both counters are plain ints: set them only while no other thread is in the library (the tests
-// set them, then start or join the thread that decodes).
+// Both failure counts are plain ints: set them only while no other thread is in the library (the
+// tests set them, then start or join the thread that decodes).
 extern "C" int micro_opus_fail_scratch_allocations;
 
 // How many frames, or 20 ms parts of one, a floating-point build has written straight from SILK to
-// a 16-bit caller (silk_int16_output.patch). Tests with one decoding thread read it.
+// a 16-bit caller (silk_int16_output.patch). Decoders on any thread add to it atomically; read it
+// while no other thread decodes.
 extern "C" int micro_opus_silk_int16_outputs;
 
 namespace micro_opus {
