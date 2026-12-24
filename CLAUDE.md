@@ -177,6 +177,11 @@ git add lib/opus
   curve from the frame before). A patch that touches the samples after `silk_Decode()` must call
   `silk_int16_cancel()` first or rule the case out in `silk_int16_start()`;
   `test_silk_int16_output` compares it with the full path
+- **The SILK resampler filters one phase at a time** - `silk_resampler_phases.patch` relies on every
+  supported ratio repeating its interpolation positions after a few output samples, and must stay
+  bit-exact with upstream: run `test_silk_resampler` and the QEMU firmware, which runs the same check
+  with the MAC16 instructions of `resampler_lx7.h`. A new rate or a longer block than 10 ms needs the
+  drift bound in the patch checked again
 - **Only a 40/60 ms SILK frame splits below a frame** - libopus decodes it as 20 ms SILK frames,
   which `opus_decode_single_frame_part.patch` returns one per call; its CELT start/end steps
   (redundancy, transition fades) must keep upstream's order, and a frame after a non-SILK frame

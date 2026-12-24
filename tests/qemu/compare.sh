@@ -25,7 +25,8 @@
 #
 # The firmware also checks dual_inner_prod(), which only the encoder uses, against
 # plain C (main/inner_prod_test.c), and the range check ahead of soft clipping, whose
-# edges no vector reaches (main/limit_check_test.c). Any wrong result fails the run.
+# edges no vector reaches (main/limit_check_test.c), and SILK's resampler against upstream's
+# filter (main/resampler_test.c). Any wrong result fails the run.
 #
 # Exits 77 (CTest "skip") when the firmware reported zero vectors (i.e. the
 # vectors were not fetched before building the firmware).
@@ -66,7 +67,7 @@ for log in "$@"; do
         exit 1
     fi
     # The firmware checks these kernels itself, with or without vectors
-    for kernel in inner_prod limit_check; do
+    for kernel in inner_prod limit_check resampler; do
         if ! grep -q "^$kernel cases=[0-9]* failures=0" "$log"; then
             echo "FAIL: '$log' has no passing $kernel result"
             grep "^@@FAIL $kernel\|^$kernel" "$log" || true

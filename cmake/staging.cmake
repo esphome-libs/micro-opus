@@ -38,6 +38,7 @@ set(OPUS_CORE_PATCHES
     # After pseudostack_alloc_check.patch, whose hunks would match the wrong functions among the
     # lines this adds. It adds no entry points.
     silk_int16_output.patch
+    silk_resampler_phases.patch
     # opus_types.h includes opus_symbol_prefix.h (copied in by opus_setup_staged_build)
     opus_symbol_prefix.patch
 )
@@ -64,8 +65,9 @@ set(OPUS_XTENSA_ADDITIONS
     celt/xtensa/fixed_lx7.h
     celt/xtensa/mathops_lx7.h
     celt/xtensa/mathops_lx7.c
-    # SILK Xtensa headers (floating-point only - fixed-point now in upstream)
+    # SILK Xtensa headers: floating-point conversions (fixed-point now in upstream) and the resampler
     silk/xtensa/SigProc_FLP_lx7.h
+    silk/xtensa/resampler_lx7.h
 )
 
 # ==============================================================================

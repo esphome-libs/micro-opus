@@ -1,0 +1,97 @@
+--- a/silk/resampler_private_IIR_FIR.c
++++ b/silk/resampler_private_IIR_FIR.c
+@@ -32,7 +32,51 @@
+ #include "SigProc_FIX.h"
+ #include "resampler_private.h"
+ #include "stack_alloc.h"
++#ifdef OPUS_XTENSA_LX7
++#include "xtensa/resampler_lx7.h"
++#endif
+
++/* microOpus: two neighbouring filter coefficients in one register, coefficient i in the low half */
++#define FRAC_FIR_PAIR( table_index, i ) \
++    ( (opus_int32)( ( (opus_uint32)silk_resampler_frac_FIR_12[ table_index ][ ( i ) + 1 ] << 16 ) | \
++                    (opus_uint16)silk_resampler_frac_FIR_12[ table_index ][ i ] ) )
++
++/* microOpus: computes every nPhases-th output sample, starting at out[ phase ]. These share
++   table_index, so the coefficients stay in registers. Inlining it costs registers on Xtensa. */
++#ifdef __GNUC__
++__attribute__((noinline))
++#endif
++static void silk_resampler_private_IIR_FIR_PHASE(
++    opus_int16          out[],
++    opus_int32          nSamplesOut,
++    const opus_int16    *buf_ptr,
++    opus_int32          phase,
++    opus_int32          nPhases,
++    opus_int32          buf_step,
++    opus_int32          table_index
++)
++{
++    const opus_int32 coefs_01 = FRAC_FIR_PAIR(      table_index, 0 );
++    const opus_int32 coefs_23 = FRAC_FIR_PAIR(      table_index, 2 );
++    const opus_int32 coefs_54 = FRAC_FIR_PAIR( 11 - table_index, 2 );
++    const opus_int32 coefs_76 = FRAC_FIR_PAIR( 11 - table_index, 0 );
++    opus_int32 res_Q15;
++
++    for( ; phase < nSamplesOut; phase += nPhases ) {
++        res_Q15 = silk_SMULBB(          buf_ptr[ 0 ], coefs_01 );
++        res_Q15 = silk_SMLABT( res_Q15, buf_ptr[ 1 ], coefs_01 );
++        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 2 ], coefs_23 );
++        res_Q15 = silk_SMLABT( res_Q15, buf_ptr[ 3 ], coefs_23 );
++        res_Q15 = silk_SMLABT( res_Q15, buf_ptr[ 4 ], coefs_54 );
++        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 5 ], coefs_54 );
++        res_Q15 = silk_SMLABT( res_Q15, buf_ptr[ 6 ], coefs_76 );
++        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 7 ], coefs_76 );
++        /* The coefficients' magnitudes add up to less than 1.6 in Q15, so rounding can't overflow */
++        out[ phase ] = (opus_int16)silk_SAT16( silk_RSHIFT( res_Q15 + ( 1 << 14 ), 15 ) );
++        buf_ptr += buf_step;
++    }
++}
++
+ static OPUS_INLINE opus_int16 *silk_resampler_private_IIR_FIR_INTERPOL(
+     opus_int16  *out,
+     opus_int16  *buf,
+@@ -40,26 +84,25 @@
+     opus_int32  index_increment_Q16
+ )
+ {
+-    opus_int32 index_Q16, res_Q15;
+-    opus_int16 *buf_ptr;
+-    opus_int32 table_index;
++    opus_int32 index_Q16, nPhases, phase;
++    const opus_int32 nSamplesOut = silk_DIV32( max_index_Q16 + index_increment_Q16 - 1, index_increment_Q16 );
+
+-    /* Interpolate upsampled signal and store in output array */
+-    for( index_Q16 = 0; index_Q16 < max_index_Q16; index_Q16 += index_increment_Q16 ) {
+-        table_index = silk_SMULWB( index_Q16 & 0xFFFF, 12 );
+-        buf_ptr = &buf[ index_Q16 >> 16 ];
++    /* microOpus: every supported ratio is a multiple of 1/12, so the positions between two input
++       samples repeat after nPhases output samples (3 from 16 to 48 kHz). The ratio is rounded up in
++       Q16, so they creep up by less than 2^-16 per output sample. That adds up to less than 1/60 in
++       a 10 ms block, too little to reach the next table index, 1/12 away. */
++    nPhases = 1;
++    while( ( ( nPhases * index_increment_Q16 ) & 0xFFFF ) >= nPhases ) {
++        nPhases++;
++    }
+
+-        res_Q15 = silk_SMULBB(          buf_ptr[ 0 ], silk_resampler_frac_FIR_12[      table_index ][ 0 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 1 ], silk_resampler_frac_FIR_12[      table_index ][ 1 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 2 ], silk_resampler_frac_FIR_12[      table_index ][ 2 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 3 ], silk_resampler_frac_FIR_12[      table_index ][ 3 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 4 ], silk_resampler_frac_FIR_12[ 11 - table_index ][ 3 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 5 ], silk_resampler_frac_FIR_12[ 11 - table_index ][ 2 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 6 ], silk_resampler_frac_FIR_12[ 11 - table_index ][ 1 ] );
+-        res_Q15 = silk_SMLABB( res_Q15, buf_ptr[ 7 ], silk_resampler_frac_FIR_12[ 11 - table_index ][ 0 ] );
+-        *out++ = (opus_int16)silk_SAT16( silk_RSHIFT_ROUND( res_Q15, 15 ) );
++    index_Q16 = 0;
++    for( phase = 0; phase < nPhases; phase++ ) {
++        silk_resampler_private_IIR_FIR_PHASE( out, nSamplesOut, &buf[ index_Q16 >> 16 ], phase, nPhases,
++            silk_RSHIFT( nPhases * index_increment_Q16, 16 ), silk_SMULWB( index_Q16 & 0xFFFF, 12 ) );
++        index_Q16 += index_increment_Q16;
+     }
+-    return out;
++    return out + nSamplesOut;
+ }
+ /* Upsample using a combination of allpass-based 2x upsampling and FIR interpolation */
+ void silk_resampler_private_IIR_FIR(

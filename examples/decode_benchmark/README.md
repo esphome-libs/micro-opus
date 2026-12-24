@@ -74,9 +74,9 @@ I (4420) DECODE_BENCH: Task 0: Frame (us): min=1990 max=4328 avg=2245.2 sd=126.6
 I (4420) DECODE_BENCH: Task 0: Total: 3376 ms (30.0s audio), RTF: 0.113 (8.9x real-time), core 0
 
 I (4430) DECODE_BENCH: --- SPEECH (SILK) - 1 concurrent task ---
-I (5470) DECODE_BENCH: Task 0 finished (1022 ms)
-I (5470) DECODE_BENCH: Task 0: Frame (us): min=589 max=1701 avg=676.9 sd=70.8 (n=1501)
-I (5470) DECODE_BENCH: Task 0: Total: 1022 ms (30.0s audio), RTF: 0.034 (29.3x real-time), core 0
+I (5470) DECODE_BENCH: Task 0 finished (907 ms)
+I (5470) DECODE_BENCH: Task 0: Frame (us): min=511 max=1636 avg=600.2 sd=71.9 (n=1501)
+I (5470) DECODE_BENCH: Task 0: Total: 907 ms (30.0s audio), RTF: 0.030 (33.1x real-time), core 0
 
 ...
 
@@ -87,10 +87,10 @@ I (36360) DECODE_BENCH:   2 tasks:    5112 ms
 I (36360) DECODE_BENCH:   3 tasks:    9200 ms
 I (36360) DECODE_BENCH:   4 tasks:   10655 ms
 I (36370) DECODE_BENCH: SPEECH (SILK):
-I (36370) DECODE_BENCH:   1 task:     1027 ms
-I (36380) DECODE_BENCH:   2 tasks:    1140 ms
-I (36380) DECODE_BENCH:   3 tasks:    2163 ms
-I (36380) DECODE_BENCH:   4 tasks:    2284 ms
+I (36370) DECODE_BENCH:   1 task:      912 ms
+I (36380) DECODE_BENCH:   2 tasks:    1019 ms
+I (36380) DECODE_BENCH:   3 tasks:    1925 ms
+I (36380) DECODE_BENCH:   4 tasks:    2033 ms
 I (36390) DECODE_BENCH: All decodes successful: YES
 I (36390) DECODE_BENCH: Free heap: 17106160 bytes
 ```
@@ -120,12 +120,12 @@ The benchmark shows how performance scales with concurrent tasks on the dual-cor
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.0s | 0.034 (29.3x) | Single task on one core |
-| 2 | 1.1s | 0.038 (26.5x) | One task per core |
-| 3 | 2.2s | 0.072 (13.9x) | Core 0 has 2 tasks |
-| 4 | 2.3s | 0.076 (13.2x) | Two tasks per core |
+| 1 | 0.9s | 0.030 (33.1x) | Single task on one core |
+| 2 | 1.0s | 0.034 (29.7x) | One task per core |
+| 3 | 1.9s | 0.064 (15.7x) | Core 0 has 2 tasks |
+| 4 | 2.0s | 0.067 (14.8x) | Two tasks per core |
 
-With 2 tasks (one per core), total throughput nearly doubles while wall-clock time only increases ~50% for CELT and ~11% for SILK. SILK decoding is significantly faster than CELT due to lower bitrate and mono audio.
+With 2 tasks (one per core), total throughput nearly doubles while wall-clock time only increases ~50% for CELT and ~12% for SILK. SILK decoding is significantly faster than CELT due to lower bitrate and mono audio.
 
 ### Plain ESP32 Results
 
@@ -136,7 +136,7 @@ Defaults: 240MHz, fixed-point, NONTHREADSAFE_PSEUDOSTACK, pseudostack in PSRAM, 
 | Codec | Wall-clock | Per-task RTF | Avg frame |
 | ----- | ---------- | ------------ | --------- |
 | MUSIC (CELT, stereo 128kbit/s) | 20.6s | 0.687 (1.5x) | 13690 us |
-| SPEECH (SILK, mono 10kbit/s) | 2.7s | 0.091 (11.0x) | 1776 us |
+| SPEECH (SILK, mono 10kbit/s) | 2.6s | 0.086 (11.6x) | 1669 us |
 
 CELT decoding keeps up with real-time playback, but takes about 70% of a core. SILK has plenty of headroom for real-time speech use cases.
 
@@ -160,9 +160,9 @@ The ESP32-S3 has a hardware FPU, and Opus can be built in either floating-point 
 
 | Tasks | Floating-point | Fixed-point | Difference |
 | ----- | -------------- | ----------- | ---------- |
-| 1 | 1.0s (29.3x) | 1.0s (29.4x) | Same |
-| 2 | 1.1s (26.5x) | 1.1s (26.5x) | Same |
-| 4 | 2.3s (13.2x) | 2.3s (13.2x) | Same |
+| 1 | 0.9s (33.1x) | 0.9s (33.3x) | Same |
+| 2 | 1.0s (29.7x) | 1.0s (29.8x) | Same |
+| 4 | 2.0s (14.8x) | 2.0s (15.0x) | Same |
 
 **Key observations:**
 
