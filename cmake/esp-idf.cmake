@@ -57,10 +57,12 @@ function(opus_configure_esp_idf COMPONENT_LIB COMPONENT_DIR OPUS_STAGED_DIR)
     # Set optimization flags
     opus_set_optimization_flags(${COMPONENT_LIB})
 
-    # At plain -O2, GCC spills registers in this loop on Xtensa. Scheduling for register pressure
-    # keeps the whole filter state in registers. The output is the same.
+    # At plain -O2, GCC spills registers in the resampler's loops on Xtensa. Scheduling for register
+    # pressure keeps the filter state and coefficients in registers. The output is the same.
     if(CONFIG_IDF_TARGET_ARCH_XTENSA)
-        set_source_files_properties("${OPUS_STAGED_DIR}/silk/resampler_private_up2_HQ.c"
+        set_source_files_properties(
+            "${OPUS_STAGED_DIR}/silk/resampler_private_up2_HQ.c"
+            "${OPUS_STAGED_DIR}/silk/resampler_private_IIR_FIR.c"
             PROPERTIES COMPILE_OPTIONS "-fsched-pressure"
         )
 

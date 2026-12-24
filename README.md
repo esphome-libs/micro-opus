@@ -11,7 +11,7 @@ An embedded-focused wrapper for the Opus audio codec. Designed as an ESP-IDF com
 
 - **Ogg Opus container support**: C++ streaming decoder with zero-copy optimization
 - **20 ms output buffers**: An output buffer of 20 ms (3,840 bytes at 48 kHz stereo) decodes any mono or stereo stream with no allocation for output; longer packets are output across several calls. See [Output Buffer Size](#output-buffer-size)
-- **Xtensa DSP optimizations**: decoding takes 23-45% less time on ESP32-S3 and 16-31% less on ESP32 (see [DSP Instructions](#xtensa-dsp-instructions))
+- **Xtensa DSP optimizations**: decoding takes 23-45% less time on ESP32-S3 and 16-29% less on ESP32 (see [DSP Instructions](#xtensa-dsp-instructions))
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback
 - **Thread-safe**: A per-thread pseudostack (57,344 bytes fixed-point, 120,000 floating-point by default) enables concurrent usage with small task stacks
 - **Full Opus API**: Encoding, decoding, and multistream functionality
@@ -274,7 +274,7 @@ Performance varies with bitrate, complexity, sample rate, and cache configuratio
 
 ### Fixed-Point vs Floating-Point
 
-**Decoding**: CELT (stereo music) takes roughly 3x more CPU than SILK (mono speech) to decode. ESP32-S3 defaults to floating-point, which takes ~22% less time for CELT with a single decode task and 1-8% less with several. SILK takes the same time in both. Fixed-point needs a smaller [pseudostack](#pseudostack-sizing).
+**Decoding**: CELT (stereo music) takes roughly 4x as much CPU as SILK (mono speech) to decode. ESP32-S3 defaults to floating-point, which takes ~22% less time for CELT with a single decode task and 1-8% less with several. SILK takes the same time in both. Fixed-point needs a smaller [pseudostack](#pseudostack-sizing).
 
 **Encoding**: Fixed-point is strongly recommended for encoding on ESP32-S3. SILK encoding with floating-point is 5-7x slower than fixed-point and, above 10 kbit/s, fails to achieve real-time even at the lowest complexity. CELT encoding ranges from slightly faster to ~40% slower with floating-point, depending on complexity and bitrate. See the [encode benchmark](examples/encode_benchmark) for detailed performance comparisons.
 
@@ -286,6 +286,7 @@ ESP32 (LX6) and ESP32-S3 (LX7) use these DSP instructions to speed up decoding:
 | ----------- | ------- |
 | MULSH | High 32 bits of 64-bit multiply |
 | CLAMPS | Saturate to N bits |
+| MULA | 16-bit multiply-accumulate |
 | NSAU | Count leading zeros |
 | ROUND.S | Round float to integer |
 
@@ -293,9 +294,9 @@ Automatically enabled for ESP32 and ESP32-S3 builds (`CONFIG_OPUS_ENABLE_XTENSA_
 
 | Build | CELT | SILK |
 | ----- | ---- | ---- |
-| ESP32-S3, floating-point | 45% | 23% |
-| ESP32-S3, fixed-point | 23-25% | 23% |
-| ESP32, fixed-point | 16% | 28-31% |
+| ESP32-S3, floating-point | 45% | 31-32% |
+| ESP32-S3, fixed-point | 23-25% | 31-32% |
+| ESP32, fixed-point | 16% | 26-29% |
 
 ## Testing
 

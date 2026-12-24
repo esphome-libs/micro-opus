@@ -21,6 +21,8 @@ if(NOT embed_rc EQUAL 0)
 endif()
 
 idf_component_register(
-    SRCS "qemu_opus_test.cpp" "inner_prod_test.c" "limit_check_test.c" "${VECTORS_DATA}"
+    SRCS "qemu_opus_test.cpp" "inner_prod_test.c" "limit_check_test.c"
+        "resampler_test.c" "${VECTORS_DATA}"
     INCLUDE_DIRS "."
+    PRIV_INCLUDE_DIRS "../../../patches" # move_bytes.h, for resampler_test.c
     REQUIRES micro-opus esp_driver_uart esp_partition)

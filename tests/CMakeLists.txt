@@ -130,6 +130,14 @@ micro_opus_add_unit_test(test_min_output_buffer)   # 20 ms output buffers: the w
 micro_opus_add_unit_test(test_move_bytes)
 target_sources(test_move_bytes PRIVATE ${MICRO_OPUS_ROOT}/patches/move_bytes.c)
 target_include_directories(test_move_bytes SYSTEM PRIVATE ${MICRO_OPUS_ROOT}/patches)
+# SILK's interpolating resampler. The check is shared with the QEMU firmware and uses libopus's
+# internal headers.
+micro_opus_add_unit_test(test_silk_resampler)
+target_sources(test_silk_resampler PRIVATE qemu/main/resampler_test.c)
+target_include_directories(test_silk_resampler PRIVATE qemu/main)
+target_include_directories(test_silk_resampler SYSTEM PRIVATE
+    ${MICRO_OPUS_ROOT}/patches ${CMAKE_CURRENT_BINARY_DIR}/micro-opus/opus-staged/silk
+    ${CMAKE_CURRENT_BINARY_DIR}/micro-opus/opus-staged/celt)
 # The test reads src/pseudostack_limits.h with the library's settings to know whether multistream
 # streams decode or are rejected, so it follows OPUS_ALLOCATION_MODE and OPUS_PSEUDOSTACK_SIZE.
 set(MICRO_OPUS_GUARD_TEST_DEFS FIXED_POINT=1 MICRO_OPUS_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")

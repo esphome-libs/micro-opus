@@ -36,6 +36,8 @@
  *     (dual_inner_prod() against plain C, see inner_prod_test.c; every shard runs it)
  *     limit_check cases=56304 failures=0
  *     (opus_limit2_checkwithin1_lx7() against plain C, see limit_check_test.c; likewise)
+ *     resampler cases=2464 failures=0
+ *     (SILK's resampler against upstream's filter, see resampler_test.c; likewise)
  *     @@VEC name=testvector01 ch=2 rate=48000
  *     @@END name=testvector01 ch=2 bytes=1234560 status=ok
  *     (each vector decoded at ch=1 and ch=2; a shard runs only its share)
@@ -68,6 +70,7 @@
 #include "limit_check_test.h"
 #include "micro_opus/opus_packet_decoder.h"
 #include "qemu_vectors.h"
+#include "resampler_test.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -209,6 +212,7 @@ extern "C" void app_main(void) {
     // The encoder's pitch search kernel, which decoding never reaches
     inner_prod_test();
     limit_check_test();
+    resampler_test();
     std::fflush(stdout);
 
     unsigned int count = 0;

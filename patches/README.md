@@ -89,6 +89,7 @@ Contains custom SILK codec headers with Xtensa optimizations:
 ##### silk/xtensa/ folder
 
 - `SigProc_FLP_lx7.h` - Optimized fixed point/floating point conversions
+- `resampler_lx7.h` - MAC16 multiply-accumulate instructions for the resampler's FIR filter, included only by the file `diffs/silk_resampler_phases.patch` changes. That patch filters all output samples that share a row of the coefficient table in one loop, on every platform, so the coefficients stay in registers. `tests/qemu/main/resampler_test.c` checks it against upstream's loop, on the host and under QEMU
 
 ## Implementation Strategy
 
